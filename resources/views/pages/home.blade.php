@@ -225,21 +225,20 @@
                             <div class="flex items-center gap-2.5">
                                 <span class="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</span>
                                 <div>
-                                    <span class="block text-xs font-bold text-slate-900 dark:text-white">Your video is ready!</span>
-                                    <span class="block text-[11px] text-slate-600 dark:text-slate-400">Download started in your browser.</span>
+                                    <span class="block text-xs font-bold text-slate-900 dark:text-white">Your media is ready!</span>
+                                    <span class="block text-[11px] text-slate-600 dark:text-slate-400">Download starting automatically in your browser.</span>
                                 </div>
                             </div>
                             <div class="text-right sm:shrink-0 w-full sm:w-auto">
                                 <a 
                                     :href="lastDownloadUrl" 
                                     download
-                                    @click="triggerNativeDownload(lastDownloadUrl)"
-                                    class="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                                    class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-extrabold shadow-md shadow-emerald-500/20 transition cursor-pointer w-full sm:w-auto"
                                 >
-                                    <span>Download didn't start? Click here</span>
-                                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                                     </svg>
+                                    <span>Save / Download File</span>
                                 </a>
                             </div>
                         </div>
@@ -786,20 +785,27 @@ function mediaDownloader() {
         triggerNativeDownload(downloadUrl) {
             if (!downloadUrl) return;
 
+            // 1. Primary mechanism: Hidden iframe stream request
+            // Safely triggers the Content-Disposition attachment download without navigating away or being blocked as a popup
             try {
-                const link = document.createElement('a');
-                link.href = downloadUrl;
-                link.setAttribute('download', '');
-                link.style.display = 'none';
-                document.body.appendChild(link);
-                link.click();
-                setTimeout(() => {
-                    if (document.body.contains(link)) {
-                        document.body.removeChild(link);
-                    }
-                }, 1000);
+                let iframe = document.getElementById('hzd_download_frame');
+                if (!iframe) {
+                    iframe = document.createElement('iframe');
+                    iframe.id = 'hzd_download_frame';
+                    iframe.style.display = 'none';
+                    iframe.style.width = '0';
+                    iframe.style.height = '0';
+                    iframe.style.border = 'none';
+                    document.body.appendChild(iframe);
+                }
+                iframe.src = downloadUrl;
             } catch (e) {
-                window.location.href = downloadUrl;
+                // 2. Direct browser navigation fallback for attachment streams
+                try {
+                    window.location.assign(downloadUrl);
+                } catch (err) {
+                    window.location.href = downloadUrl;
+                }
             }
         },
 

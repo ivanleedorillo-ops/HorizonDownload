@@ -2,8 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\ContactMessageMail;
 use App\Models\Platform;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\View\View;
 
 class PageController extends Controller
@@ -49,5 +53,34 @@ class PageController extends Controller
             'title' => 'Contact Support — HorizonDownload',
             'description' => 'Get in touch with the HorizonDownload team for inquiries, bug reports, and technical questions.',
         ]);
+    }
+
+    public function submitContact(Request $request): RedirectResponse|JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'email', 'max:255'],
+            'subject' => ['required', 'string', 'max:255'],
+            'message' => ['required', 'string', 'min:5', 'max:5000'],
+        ]);
+
+        $recipient = config('mail.contact_recipient', 'ivanleedorillo@gmail.com');
+
+        Mail::to($recipient)->send(new ContactMessageMail([
+            'name' => $validated['name'],
+            'email' => $validated['email'],
+            'subject' => $validated['subject'],
+            'message' => $validated['message'],
+            'submitted_at' => now()->toDayDateTimeString(),
+        ]));
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Thank you for reaching out! Your message has been sent successfully.',
+            ]);
+        }
+
+        return back()->with('success', 'Thank you for reaching out! Your message has been sent successfully.');
     }
 }

@@ -19,6 +19,7 @@ Route::get('/supported-platforms', [PageController::class, 'supportedPlatforms']
 Route::get('/privacy', [PageController::class, 'privacy'])->name('privacy');
 Route::get('/terms', [PageController::class, 'terms'])->name('terms');
 Route::get('/contact', [PageController::class, 'contact'])->name('contact');
+Route::post('/contact', [PageController::class, 'submitContact'])->name('contact.submit')->middleware('throttle:10,1');
 
 // Safe Media Download Streams
 Route::get('/download/direct', [DownloadController::class, 'direct'])->name('media.download.direct');

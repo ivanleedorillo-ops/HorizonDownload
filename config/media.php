@@ -7,10 +7,10 @@ return [
     |--------------------------------------------------------------------------
     */
     'python_binary' => env('PYTHON_BINARY', 'python'),
-    'python_path' => env('PYTHONPATH', 'C:/Users/johnr/AppData/Roaming/Python/Python312/site-packages'),
+    'python_path' => env('PYTHONPATH', null),
     'yt_dlp_binary' => env('YT_DLP_BINARY', 'yt-dlp'),
-    'ffmpeg_binary' => env('FFMPEG_BINARY', 'C:/Users/johnr/AppData/Local/ffmpegio/ffmpeg-downloader/ffmpeg/bin/ffmpeg.exe'),
-    'ffprobe_binary' => env('FFPROBE_BINARY', 'C:/Users/johnr/AppData/Local/ffmpegio/ffmpeg-downloader/ffmpeg/bin/ffprobe.exe'),
+    'ffmpeg_binary' => env('FFMPEG_BINARY', 'ffmpeg'),
+    'ffprobe_binary' => env('FFPROBE_BINARY', 'ffprobe'),
     'node_binary' => env('NODE_BINARY', 'C:/Program Files/nodejs/node.exe'),
 
     /*

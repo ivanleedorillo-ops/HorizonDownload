@@ -57,17 +57,15 @@ class FacebookExtractor extends BaseExtractor implements MediaExtractorInterface
                     $availableHeights['res_1080'] = ['label' => '1080p Full HD Video', 'h' => $h ?: 1080, 'w' => $w ?: 1920, 'tag' => 'Full HD', 'fs' => $f['filesize'] ?? ($f['filesize_approx'] ?? null)];
                 } elseif ($effectiveRes >= 600 || max($w, $h) >= 1100) {
                     $availableHeights['res_720'] = ['label' => '720p HD Video', 'h' => $h ?: 720, 'w' => $w ?: 1280, 'tag' => 'HD Quality', 'fs' => $f['filesize'] ?? ($f['filesize_approx'] ?? null)];
-                } elseif ($effectiveRes >= 400 || max($w, $h) >= 700) {
-                    $availableHeights['res_480'] = ['label' => 'Standard Video (480p)', 'h' => $h ?: 480, 'w' => $w ?: 854, 'tag' => 'Standard', 'fs' => $f['filesize'] ?? ($f['filesize_approx'] ?? null)];
                 } elseif ($effectiveRes >= 300) {
-                    $availableHeights['res_360'] = ['label' => 'Medium Quality (360p)', 'h' => $h ?: 360, 'w' => $w ?: 640, 'tag' => 'Medium', 'fs' => $f['filesize'] ?? ($f['filesize_approx'] ?? null)];
+                    $availableHeights['fb_sd'] = ['label' => 'Standard Video (SD / 360p)', 'h' => $h ?: 360, 'w' => $w ?: 640, 'tag' => 'Standard', 'fs' => $f['filesize'] ?? ($f['filesize_approx'] ?? null)];
                 }
             }
         }
 
         // If specific tiers were extracted, add them; otherwise fallback to detected HD/SD
         if (!empty($availableHeights)) {
-            $order = ['res_1080', 'res_720', 'res_480', 'res_360'];
+            $order = ['res_1080', 'res_720', 'fb_sd'];
             foreach ($order as $tierKey) {
                 if (isset($availableHeights[$tierKey])) {
                     $tier = $availableHeights[$tierKey];
@@ -104,13 +102,13 @@ class FacebookExtractor extends BaseExtractor implements MediaExtractorInterface
             $formats[] = new MediaFormatDTO(
                 formatId: 'fb_sd',
                 extension: 'mp4',
-                qualityLabel: 'Standard Video (480p / 360p)',
+                qualityLabel: 'Standard Video (SD / 360p)',
                 filesize: null,
                 filesizeHuman: 'Fast Download',
                 hasVideo: true,
                 hasAudio: true,
-                height: 480,
-                width: 854,
+                height: 360,
+                width: 640,
                 directUrl: null
             );
         }

@@ -577,8 +577,8 @@ class MediaProcessor
                 'res_1440', 'res_2k' => ($shortDim >= 1300 || $longDim >= 2300),
                 'res_1080', 'tiktok_hd', 'fb_hd' => ($shortDim >= 900 || $longDim >= 1600),
                 'res_720', 'best_video' => ($shortDim >= 600 || $longDim >= 1000),
-                'res_480', 'tiktok_sd', 'fb_sd' => ($shortDim >= 400 || $longDim >= 700),
-                'res_360' => ($shortDim >= 300 || $longDim >= 500),
+                'res_480' => ($shortDim >= 400 || $longDim >= 700),
+                'tiktok_sd', 'fb_sd', 'res_360' => ($shortDim >= 300 || $longDim >= 500),
                 'res_240' => ($shortDim >= 200 || $longDim >= 350),
                 'res_144' => true,
                 default => true,
@@ -892,12 +892,14 @@ class MediaProcessor
             ];
         } else {
             // Video pipeline: Determine if video codec can be directly stream-copied into MP4
-            $supportedDirectVideoCodecs = ['h264', 'avc1', 'avc', 'hevc', 'h265', 'hev1', 'hvc1', 'vp9', 'vp09', 'av1', 'av01'];
+            // H.264/AVC stays on the ultra-fast direct stream copy path; VP9/AV1 remains fast for 4K/2K streams.
+            // HEVC/H.265 (hevc, h265, hev1, hvc1, bytevc1) is routed to libx264 for 100% universal device playback.
+            // When tiktok_sd is requested, bypass direct-copy to enforce proportional downscaling to standard definition.
+            $supportedDirectVideoCodecs = ['h264', 'avc1', 'avc', 'vp9', 'vp09', 'av1', 'av01'];
             $isAudioCompatible = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
-            $isVideoDirectCompatible = in_array($sourceVideoCodec, $supportedDirectVideoCodecs, true);
+            $isVideoDirectCompatible = in_array($sourceVideoCodec, $supportedDirectVideoCodecs, true) && $formatId !== 'tiktok_sd';
 
             if ($isVideoDirectCompatible) {
-                $isHevc = in_array($sourceVideoCodec, ['hevc', 'h265', 'hev1', 'hvc1'], true);
                 $msg = $isAudioCompatible 
                     ? 'Optimizing MP4 container for universal playback (faststart)...'
                     : 'Converting audio to standard AAC and optimizing MP4 container...';
@@ -919,11 +921,6 @@ class MediaProcessor
                     '-c:v', 'copy',
                 ];
 
-                if ($isHevc) {
-                    $ffmpegCmd[] = '-tag:v';
-                    $ffmpegCmd[] = 'hvc1';
-                }
-
                 if ($isAudioCompatible) {
                     $ffmpegCmd[] = '-c:a';
                     $ffmpegCmd[] = 'copy';
@@ -938,12 +935,17 @@ class MediaProcessor
                 $ffmpegCmd[] = '+faststart';
                 $ffmpegCmd[] = $outputPath;
             } else {
-                // Incompatible legacy video codecs (e.g. mpeg4, theora, flv): Fast transcode to H.264
+                // Incompatible video codecs or tiktok_sd: Fast transcode to universal H.264
+                $isTikTokSd = ($formatId === 'tiktok_sd');
+                $targetMsg = $isTikTokSd 
+                    ? "Scaling and optimizing video to standard definition (SD)..." 
+                    : "Converting {$sourceVideoCodec} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...";
+
                 $this->updateTaskProgress($progressKey, [
                     'status' => 'processing',
                     'stage' => 'transcoding_video',
                     'percent' => 86,
-                    'message' => "Converting {$sourceVideoCodec} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...",
+                    'message' => $targetMsg,
                     'speed_human' => null,
                     'eta_human' => null,
                 ], true);
@@ -959,12 +961,21 @@ class MediaProcessor
                     '-threads', '0',
                     '-pix_fmt', 'yuv420p',
                     '-profile:v', 'high',
+                ];
+
+                if ($isTikTokSd) {
+                    // Proportional downscale to 480p SD while preserving aspect ratio, never upscaling, and ensuring even pixel dimensions
+                    $ffmpegCmd[] = '-vf';
+                    $ffmpegCmd[] = "scale='trunc(min(1,480/min(iw,ih))*iw/2)*2:trunc(min(1,480/min(iw,ih))*ih/2)*2'";
+                }
+
+                $ffmpegCmd = array_merge($ffmpegCmd, [
                     '-c:a', 'aac',
                     '-b:a', '192k',
                     '-movflags', '+faststart',
                     '-progress', 'pipe:1',
                     $outputPath
-                ];
+                ]);
             }
         }
 
@@ -1318,7 +1329,8 @@ class MediaProcessor
             'res_1440', 'res_2k' => 'bestvideo[height=1440]+bestaudio/bestvideo[width=2560]+bestaudio/bestvideo[height<=1440][height>=1300]+bestaudio/bestvideo[width<=2560][width>=2300]+bestaudio',
             'res_1080', 'tiktok_hd', 'fb_hd' => 'bestvideo[height=1080]+bestaudio/bestvideo[width=1920]+bestaudio/bestvideo[height<=1080][height>=900]+bestaudio/bestvideo[width<=1920][width>=1600]+bestaudio',
             'res_720', 'best_video' => 'bestvideo[height=720]+bestaudio/bestvideo[width=1280]+bestaudio/bestvideo[height<=720][height>=600]+bestaudio/bestvideo[width<=1280][width>=1000]+bestaudio',
-            'res_480', 'tiktok_sd', 'fb_sd' => 'bestvideo[height=480]+bestaudio/bestvideo[width=854]+bestaudio/bestvideo[height<=480][height>=400]+bestaudio/bestvideo[width<=854][width>=700]+bestaudio',
+            'res_480', 'tiktok_sd' => 'bestvideo[height=480]+bestaudio/bestvideo[width=854]+bestaudio/bestvideo[height<=480][height>=400]+bestaudio/bestvideo[width<=854][width>=700]+bestaudio',
+            'fb_sd' => 'bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo[height<=360]+bestaudio/best[height<=360]/best',
             'res_360' => 'bestvideo[height=360]+bestaudio/bestvideo[width=640]+bestaudio/bestvideo[height<=360][height>=300]+bestaudio/18',
             'res_240' => 'bestvideo[height<=240]+bestaudio/bestvideo[width<=426]+bestaudio',
             'res_144' => 'bestvideo[height<=144]+bestaudio/bestvideo[width<=256]+bestaudio',
