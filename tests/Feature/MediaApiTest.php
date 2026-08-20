@@ -194,4 +194,37 @@ class MediaApiTest extends TestCase
         $response = $this->get('/download/invalid-ticket-token-123');
         $response->assertStatus(404);
     }
+
+    public function test_download_stream_succeeds_with_valid_ticket(): void
+    {
+        $tempDir = storage_path('app/temp_media');
+        if (!is_dir($tempDir)) {
+            mkdir($tempDir, 0755, true);
+        }
+        $testFile = $tempDir . '/test_sample_video.mp4';
+        file_put_contents($testFile, 'dummy video binary content for testing stream response');
+
+        $ticketId = 'valid-ticket-token-test-123';
+        \Illuminate\Support\Facades\Cache::put("download_ticket:{$ticketId}", [
+            'file_path' => $testFile,
+            'filename' => 'sample_download.mp4',
+            'mime' => 'video/mp4',
+            'file_size' => filesize($testFile),
+            'created_at' => time(),
+        ], 3600);
+
+        $response = $this->get("/download/{$ticketId}");
+        $response->assertStatus(200);
+        $response->assertHeader('Content-Disposition', 'attachment; filename=sample_download.mp4');
+        $response->assertHeader('Content-Type', 'video/mp4');
+
+        @unlink($testFile);
+    }
+
+    public function test_download_url_is_root_relative(): void
+    {
+        $ticketId = 'sample-uuid-ticket-456';
+        $relativeUrl = route('media.download.stream', ['ticket' => $ticketId], false);
+        $this->assertEquals("/download/{$ticketId}", $relativeUrl);
+    }
 }

@@ -637,7 +637,7 @@ class MediaProcessor
             'stage' => 'ready',
             'percent' => 100,
             'message' => 'Media ready! Starting your download...',
-            'download_url' => route('media.download.stream', ['ticket' => $ticketId]),
+            'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
             'filename' => $ticketData['filename'],
             'filesize' => $fileSize,
             'ticket_id' => $ticketId,
@@ -651,7 +651,7 @@ class MediaProcessor
 
         return [
             'ticket_id' => $ticketId,
-            'download_url' => route('media.download.stream', ['ticket' => $ticketId]),
+            'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
             'filename' => $ticketData['filename'],
             'filesize' => $fileSize,
             'processing_time_ms' => $processingTimeMs,
@@ -777,7 +777,7 @@ class MediaProcessor
                     'stage' => 'ready',
                     'percent' => 100,
                     'message' => 'Media ready! Starting your download...',
-                    'download_url' => route('media.download.stream', ['ticket' => $ticketId]),
+                    'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
                     'filename' => $ticketData['filename'],
                     'filesize' => $fileSize,
                     'ticket_id' => $ticketId,
@@ -789,7 +789,7 @@ class MediaProcessor
 
                 return [
                     'ticket_id' => $ticketId,
-                    'download_url' => route('media.download.stream', ['ticket' => $ticketId]),
+                    'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
                     'filename' => $ticketData['filename'],
                     'filesize' => $fileSize,
                     'processing_time_ms' => (int) round((microtime(true) - $startTime) * 1000),
@@ -1157,13 +1157,6 @@ class MediaProcessor
     {
         @set_time_limit(0);
         @ini_set('zlib.output_compression', 'Off');
-        @ini_set('implicit_flush', '1');
-
-        if (!app()->environment('testing')) {
-            while (ob_get_level() > 0) {
-                @ob_end_clean();
-            }
-        }
 
         $ticketData = Cache::get("download_ticket:{$ticketId}");
 
@@ -1198,7 +1191,9 @@ class MediaProcessor
         };
 
         if ($clientIp) {
-            $this->logDownloadEvent($ticketData, $clientIp);
+            dispatch(function () use ($ticketData, $clientIp) {
+                $this->logDownloadEvent($ticketData, $clientIp);
+            })->afterResponse();
         }
 
         return response()->download($filePath, $cleanFilename, [
