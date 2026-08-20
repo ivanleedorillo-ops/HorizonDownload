@@ -227,4 +227,27 @@ class MediaApiTest extends TestCase
         $relativeUrl = route('media.download.stream', ['ticket' => $ticketId], false);
         $this->assertEquals("/download/{$ticketId}", $relativeUrl);
     }
+
+    public function test_4k_normalized_media_streams_successfully(): void
+    {
+        $file4k = storage_path('app/temp_media/hzd_opt_test4k_1787241218.mp4');
+        if (!file_exists($file4k)) {
+            $this->markTestSkipped('4K test file not present');
+        }
+
+        $ticketId = 'test-ticket-4k-stream';
+        \Illuminate\Support\Facades\Cache::put("download_ticket:{$ticketId}", [
+            'file_path' => $file4k,
+            'filename' => 'Horizon_4K_UltraHD_Video.mp4',
+            'mime' => 'video/mp4',
+            'file_size' => filesize($file4k),
+            'created_at' => time(),
+        ], 3600);
+
+        $response = $this->get("/download/{$ticketId}");
+        $response->assertStatus(200);
+        $response->assertHeader('Content-Disposition', 'attachment; filename=Horizon_4K_UltraHD_Video.mp4');
+        $response->assertHeader('Content-Type', 'video/mp4');
+        $response->assertHeader('Content-Length', (string) filesize($file4k));
+    }
 }

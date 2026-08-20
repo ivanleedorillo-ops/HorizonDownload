@@ -38,7 +38,7 @@ abstract class BaseExtractor
             '--no-check-certificates',
             '--ignore-errors',
             '--no-color',
-            '--format-sort', 'vcodec:vp9,vcodec:h264,res,fps',
+            '--format-sort', 'res,vcodec:h264,vcodec:vp9,vcodec:av1,fps',
             '--socket-timeout', '30',
         ]);
 

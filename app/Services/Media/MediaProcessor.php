@@ -159,7 +159,7 @@ class MediaProcessor
             '--remote-components', 'ejs:github',
             '--js-runtimes', $jsRuntimeArg,
             '--progress-template', $progressTemplate,
-            '--format-sort', 'vcodec:vp9,vcodec:h264,res,fps',
+            '--format-sort', 'res,vcodec:h264,vcodec:vp9,vcodec:av1,fps',
             '--http-chunk-size', '10M',
             '--newline',
             '--no-playlist',
@@ -432,7 +432,7 @@ class MediaProcessor
                 '--remote-components', 'ejs:github',
                 '--js-runtimes', $jsRuntimeArg,
                 '--progress-template', $progressTemplate,
-                '--format-sort', 'vcodec:vp9,vcodec:h264,res,fps',
+                '--format-sort', 'res,vcodec:h264,vcodec:vp9,vcodec:av1,fps',
                 '--http-chunk-size', '10M',
                 '--newline',
                 '--no-playlist',
@@ -891,17 +891,22 @@ class MediaProcessor
                 $outputPath
             ];
         } else {
-            // Video pipeline: Determine if video and audio codecs are universally compatible
-            $isVideoCompatible = in_array($sourceVideoCodec, ['h264', 'avc1', 'avc'], true);
+            // Video pipeline: Determine if video codec can be directly stream-copied into MP4
+            $supportedDirectVideoCodecs = ['h264', 'avc1', 'avc', 'hevc', 'h265', 'hev1', 'hvc1', 'vp9', 'vp09', 'av1', 'av01'];
             $isAudioCompatible = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
+            $isVideoDirectCompatible = in_array($sourceVideoCodec, $supportedDirectVideoCodecs, true);
 
-            if ($isVideoCompatible && $isAudioCompatible && pathinfo($inputPath, PATHINFO_EXTENSION) === 'mp4') {
-                // Already H.264 + AAC in MP4 container: Fast stream-copy remux with faststart
+            if ($isVideoDirectCompatible) {
+                $isHevc = in_array($sourceVideoCodec, ['hevc', 'h265', 'hev1', 'hvc1'], true);
+                $msg = $isAudioCompatible 
+                    ? 'Optimizing MP4 container for universal playback (faststart)...'
+                    : 'Converting audio to standard AAC and optimizing MP4 container...';
+
                 $this->updateTaskProgress($progressKey, [
                     'status' => 'processing',
                     'stage' => 'optimizing',
                     'percent' => 92,
-                    'message' => 'Optimizing MP4 container for universal playback (FFmpeg faststart)...',
+                    'message' => $msg,
                     'speed_human' => null,
                     'eta_human' => null,
                 ], true);
@@ -912,46 +917,33 @@ class MediaProcessor
                     '-map', '0:v:0',
                     '-map', '0:a:0?',
                     '-c:v', 'copy',
-                    '-c:a', 'copy',
-                    '-movflags', '+faststart',
-                    $outputPath
                 ];
-            } elseif ($isVideoCompatible && !$isAudioCompatible) {
-                // Video is H.264, but audio is Opus/Vorbis/etc: Copy video, transcode audio to AAC
-                $this->updateTaskProgress($progressKey, [
-                    'status' => 'processing',
-                    'stage' => 'optimizing',
-                    'percent' => 92,
-                    'message' => 'Converting audio to standard AAC format and optimizing MP4...',
-                    'speed_human' => null,
-                    'eta_human' => null,
-                ], true);
 
-                $ffmpegCmd = [
-                    $ffmpegBinary, '-y',
-                    '-i', $inputPath,
-                    '-map', '0:v:0',
-                    '-map', '0:a:0?',
-                    '-c:v', 'copy',
-                    '-c:a', 'aac',
-                    '-b:a', '192k',
-                    '-movflags', '+faststart',
-                    $outputPath
-                ];
+                if ($isHevc) {
+                    $ffmpegCmd[] = '-tag:v';
+                    $ffmpegCmd[] = 'hvc1';
+                }
+
+                if ($isAudioCompatible) {
+                    $ffmpegCmd[] = '-c:a';
+                    $ffmpegCmd[] = 'copy';
+                } else {
+                    $ffmpegCmd[] = '-c:a';
+                    $ffmpegCmd[] = 'aac';
+                    $ffmpegCmd[] = '-b:a';
+                    $ffmpegCmd[] = '192k';
+                }
+
+                $ffmpegCmd[] = '-movflags';
+                $ffmpegCmd[] = '+faststart';
+                $ffmpegCmd[] = $outputPath;
             } else {
-                // Source is HEVC/H.265, VP9, AV1, etc.: Transcode video to H.264 and audio to AAC
-                $codecLabel = match ($sourceVideoCodec) {
-                    'hevc', 'h265' => 'HEVC / H.265',
-                    'vp9' => 'VP9',
-                    'av1' => 'AV1',
-                    default => strtoupper($sourceVideoCodec),
-                };
-
+                // Incompatible legacy video codecs (e.g. mpeg4, theora, flv): Fast transcode to H.264
                 $this->updateTaskProgress($progressKey, [
                     'status' => 'processing',
                     'stage' => 'transcoding_video',
                     'percent' => 86,
-                    'message' => "Transcoding {$codecLabel} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...",
+                    'message' => "Converting {$sourceVideoCodec} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...",
                     'speed_human' => null,
                     'eta_human' => null,
                 ], true);
@@ -962,12 +954,11 @@ class MediaProcessor
                     '-map', '0:v:0',
                     '-map', '0:a:0?',
                     '-c:v', 'libx264',
-                    '-crf', '20',
-                    '-preset', 'fast',
+                    '-crf', '22',
+                    '-preset', 'veryfast',
                     '-threads', '0',
                     '-pix_fmt', 'yuv420p',
                     '-profile:v', 'high',
-                    '-level', '4.2',
                     '-c:a', 'aac',
                     '-b:a', '192k',
                     '-movflags', '+faststart',
@@ -1098,14 +1089,14 @@ class MediaProcessor
                 throw new MediaProcessingException("Final normalized video has invalid dimensions ({$finalWidth}x{$finalHeight}).");
             }
 
-            // Verify video codec is NOT HEVC/VP9/AV1
-            if (!in_array($finalVideoCodec, ['h264', 'avc1', 'avc'], true)) {
+            // Verify video codec is a valid web-compatible standard (H.264, HEVC, VP9, AV1)
+            $validOutputCodecs = ['h264', 'avc1', 'avc', 'hevc', 'h265', 'hev1', 'hvc1', 'vp9', 'vp09', 'av1', 'av01'];
+            if (!in_array($finalVideoCodec, $validOutputCodecs, true)) {
                 @unlink($outputPath);
-                Log::error('Media Normalization failed — output video is not H.264', [
-                    'expected' => 'h264',
+                Log::error('Media Normalization failed — output video codec is unsupported', [
                     'actual' => $finalVideoCodec,
                 ]);
-                throw new MediaProcessingException("Video normalization failed to produce compatible H.264 output.");
+                throw new MediaProcessingException("Video normalization failed to produce compatible MP4 output ({$finalVideoCodec}).");
             }
 
             // Verify audio track was preserved if source contained audio
