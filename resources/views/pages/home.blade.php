@@ -2,7 +2,7 @@
 
 @section('content')
 <div class="relative overflow-hidden" x-data="mediaDownloader()">
-    
+
     <!-- Hero Background Radial Glow -->
     <div class="hero-radial-glow"></div>
 
@@ -23,7 +23,7 @@
         <div class="mt-8 max-w-3xl mx-auto">
             <form @submit.prevent="processUrl" class="glass-panel p-2 sm:p-2.5 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xl space-y-3">
                 <div class="flex flex-col sm:flex-row items-center gap-2">
-                    
+
                     <!-- Input Field with Icon -->
                     <div class="relative flex-1 w-full">
                         <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
@@ -31,17 +31,18 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                             </svg>
                         </div>
-                        <input 
-                            type="url" 
+                        <input
+                            type="url"
+                            x-ref="urlInput"
                             x-model="url"
                             @input="detectPlatformBadge"
                             required
-                            placeholder="Paste YouTube, TikTok, or Facebook video link..." 
+                            placeholder="Paste YouTube, TikTok, or Facebook video link..."
                             class="w-full pl-11 pr-24 py-3.5 sm:py-4 bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 text-sm sm:text-base font-medium transition"
                         >
                         <!-- Quick Paste Clipboard Button -->
-                        <button 
-                            type="button" 
+                        <button
+                            type="button"
                             @click="pasteClipboard"
                             class="absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
                         >
@@ -53,8 +54,8 @@
                     </div>
 
                     <!-- Submit Download Button -->
-                    <button 
-                        type="submit" 
+                    <button
+                        type="submit"
                         :disabled="state === 'loading'"
                         class="w-full sm:w-auto px-7 py-3.5 sm:py-4 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-cyan-500/25 transition duration-200 flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
                     >
@@ -76,14 +77,31 @@
                             </span>
                         </template>
                     </button>
+                </div>
 
+                <!-- Non-blocking Paste Guidance Hint -->
+                <div
+                    x-show="pasteHint"
+                    x-transition:enter="transition ease-out duration-200"
+                    x-transition:enter-start="opacity-0 -translate-y-1"
+                    x-transition:enter-end="opacity-100 translate-y-0"
+                    x-transition:leave="transition ease-in duration-150"
+                    x-transition:leave-start="opacity-100 translate-y-0"
+                    x-transition:leave-end="opacity-0 -translate-y-1"
+                    class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-medium"
+                    style="display: none;"
+                >
+                    <svg class="w-4 h-4 shrink-0 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span x-text="pasteHint"></span>
                 </div>
 
                 <!-- Bottom Helper & Platform Detection Pill -->
                 <div class="flex items-center justify-between px-2 pt-1 text-xs text-slate-500 dark:text-slate-400">
                     <div class="flex items-center gap-2">
                         <span>Platform:</span>
-                        <span 
+                        <span
                             class="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider transition"
                             :class="{
                                 'bg-red-500/10 text-red-500 border border-red-500/20': platformBadge === 'YouTube',
@@ -121,7 +139,7 @@
         <div x-show="state === 'success' && media" x-transition class="mt-6">
             <div class="glass-panel rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-cyan-500/30 shadow-2xl">
                 <div class="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-center">
-                    
+
                     <!-- Video Thumbnail Preview -->
                     <div class="md:col-span-5 relative group">
                         <div class="relative rounded-2xl overflow-hidden aspect-video bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-md">
@@ -139,7 +157,7 @@
 
                             <!-- Duration Badge -->
                             <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 text-white text-xs font-semibold backdrop-blur-sm" x-text="media?.duration_formatted"></span>
-                            
+
                             <!-- Platform Badge -->
                             <span class="absolute top-2 left-2 px-2.5 py-0.5 rounded-md bg-slate-900/90 text-cyan-400 border border-cyan-500/30 text-xs font-bold uppercase tracking-wider" x-text="media?.platform_name"></span>
                         </div>
@@ -160,8 +178,8 @@
                         <div class="space-y-1.5">
                             <label class="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Choose Quality & Format</label>
                             <div class="relative">
-                                <select 
-                                    x-model="selectedFormat" 
+                                <select
+                                    x-model="selectedFormat"
                                     class="w-full px-4 py-3.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500 appearance-none cursor-pointer"
                                 >
                                     <template x-for="fmt in media?.formats" :key="fmt.format_id">
@@ -191,7 +209,7 @@
 
                             <!-- Progress Bar -->
                             <div class="w-full h-2.5 bg-slate-200 dark:bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-300 dark:border-slate-800 shadow-inner">
-                                <div 
+                                <div
                                     class="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400 transition-all duration-300 ease-out"
                                     :style="'width: ' + Math.max(3, Math.min(100, progressPercent)) + '%'"
                                 ></div>
@@ -221,24 +239,28 @@
                         </div>
 
                         <!-- Completed Ready State -->
-                        <div x-show="downloadStarted && !downloading" x-transition class="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                            <div class="flex items-center gap-2.5">
-                                <span class="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</span>
+                        <div x-show="downloadStarted && !downloading" x-transition class="p-4 sm:p-5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                            <div class="flex items-center gap-3">
+                                <div class="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center text-sm font-bold shrink-0 shadow-md shadow-emerald-500/20">
+                                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+                                    </svg>
+                                </div>
                                 <div>
-                                    <span class="block text-xs font-bold text-slate-900 dark:text-white">Your media is ready!</span>
-                                    <span class="block text-[11px] text-slate-600 dark:text-slate-400">Download starting automatically in your browser.</span>
+                                    <span class="block text-sm font-bold text-slate-900 dark:text-white font-['Outfit']">Your Media is Ready!</span>
+                                    <span class="block text-xs text-slate-600 dark:text-slate-400 mt-0.5">Download starting automatically. If it didn't start:</span>
                                 </div>
                             </div>
-                            <div class="text-right sm:shrink-0 w-full sm:w-auto">
-                                <a 
-                                    :href="lastDownloadUrl" 
+                            <div class="w-full sm:w-auto shrink-0">
+                                <a
+                                    :href="lastDownloadUrl"
                                     download
-                                    class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-extrabold shadow-md shadow-emerald-500/20 transition cursor-pointer w-full sm:w-auto"
+                                    class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-extrabold shadow-md shadow-emerald-500/20 transition cursor-pointer w-full sm:w-auto"
                                 >
                                     <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                                     </svg>
-                                    <span>Save / Download File</span>
+                                    <span>Download Manually</span>
                                 </a>
                             </div>
                         </div>
@@ -246,7 +268,7 @@
                         <!-- Action Buttons -->
                         <div class="flex flex-col sm:flex-row items-center gap-3 pt-1">
                             <template x-if="!downloading">
-                                <button 
+                                <button
                                     @click="downloadMedia"
                                     class="w-full sm:flex-1 py-3.5 px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-500/20 transition duration-200 flex items-center justify-center gap-2 cursor-pointer"
                                 >
@@ -258,7 +280,7 @@
                             </template>
 
                             <template x-if="downloading">
-                                <button 
+                                <button
                                     @click="cancelActiveTask"
                                     class="w-full sm:flex-1 py-3.5 px-6 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-300 font-bold text-xs shadow transition flex items-center justify-center gap-2 cursor-pointer"
                                 >
@@ -269,7 +291,7 @@
                                 </button>
                             </template>
 
-                            <button 
+                            <button
                                 @click="resetSearch"
                                 class="w-full sm:w-auto px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold transition cursor-pointer"
                             >
@@ -299,8 +321,8 @@
                 </div>
                 <h3 class="text-lg font-bold text-slate-900 dark:text-white font-['Outfit']">Video Unavailable</h3>
                 <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed" x-text="errorMessage"></p>
-                <button 
-                    @click="resetSearch" 
+                <button
+                    @click="resetSearch"
                     class="mt-2 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 transition cursor-pointer"
                 >
                     Try Another Link
@@ -317,7 +339,7 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                
+
                 <!-- Step 1 Card -->
                 <div class="glass-panel glass-panel-hover rounded-3xl p-6 border border-slate-200 dark:border-slate-800 text-center space-y-4">
                     <div class="w-14 h-14 rounded-2xl bg-cyan-500/10 text-cyan-500 border border-cyan-500/20 flex items-center justify-center mx-auto shadow-md">
@@ -381,7 +403,7 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                
+
                 <!-- YouTube Card -->
                 <div class="glass-panel glass-panel-hover rounded-3xl p-6 border border-slate-200 dark:border-slate-800 space-y-4">
                     <div class="flex items-center justify-between">
@@ -457,7 +479,7 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto" x-data="{ activeFaq: null }">
-                
+
                 <!-- FAQ 1 -->
                 <div class="glass-panel rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2">
                     <h3 class="text-sm font-bold text-slate-900 dark:text-white font-['Outfit']">Is HorizonDownload free to use?</h3>
@@ -521,6 +543,8 @@ function mediaDownloader() {
         downloadError: '',
         loadingStepText: '',
         platformBadge: 'Auto-Detect',
+        pasteHint: '',
+        pasteHintTimer: null,
         media: null,
         selectedFormat: '',
         lastSelectedFormat: '',
@@ -589,15 +613,76 @@ function mediaDownloader() {
         },
 
         async pasteClipboard() {
-            try {
-                const text = await navigator.clipboard.readText();
-                if (text) {
-                    this.url = text.trim();
-                    this.detectPlatformBadge();
-                }
-            } catch (err) {
-                alert('Please allow clipboard permissions or manually paste the URL.');
+            if (this.pasteHintTimer) {
+                clearTimeout(this.pasteHintTimer);
+                this.pasteHintTimer = null;
             }
+            this.pasteHint = '';
+
+            const isSecure = typeof window !== 'undefined' && (window.isSecureContext === true || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+            const hasClipboardApi = typeof navigator !== 'undefined' &&
+                                    navigator.clipboard &&
+                                    typeof navigator.clipboard.readText === 'function';
+
+            if (hasClipboardApi) {
+                try {
+                    const text = await navigator.clipboard.readText();
+                    if (typeof text === 'string') {
+                        const cleanText = text.trim();
+                        if (cleanText) {
+                            this.url = cleanText;
+                            this.detectPlatformBadge();
+                            if (this.$refs.urlInput) {
+                                this.$refs.urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+                            }
+                            return;
+                        } else {
+                            if (this.$refs.urlInput) {
+                                this.$refs.urlInput.focus();
+                            }
+                            this.showPasteHint('Clipboard is empty. Copy a video link first.');
+                            return;
+                        }
+                    }
+                } catch (err) {
+                    // Clipboard access denied, user dismissed prompt, or WebView policy block
+                    if (this.$refs.urlInput) {
+                        this.$refs.urlInput.focus();
+                        if (this.url) {
+                            this.$refs.urlInput.select();
+                        }
+                    }
+                    const msg = (err && err.name === 'NotAllowedError')
+                        ? 'Clipboard permission was not granted. Tap the input and use Paste.'
+                        : 'Clipboard access unavailable. Tap the input and use Paste.';
+                    this.showPasteHint(msg);
+                    return;
+                }
+            }
+
+            // Fallback for non-secure HTTP (e.g. LAN http://192.168.x.x:8080) or unsupported browsers
+            if (this.$refs.urlInput) {
+                this.$refs.urlInput.focus();
+                if (this.url) {
+                    this.$refs.urlInput.select();
+                }
+            }
+
+            const httpMsg = !isSecure
+                ? 'Clipboard auto-read is unavailable on HTTP. Tap the input and use Paste.'
+                : 'Tap the input and choose Paste.';
+            this.showPasteHint(httpMsg);
+        },
+
+        showPasteHint(msg, duration = 4500) {
+            if (this.pasteHintTimer) {
+                clearTimeout(this.pasteHintTimer);
+            }
+            this.pasteHint = msg;
+            this.pasteHintTimer = setTimeout(() => {
+                this.pasteHint = '';
+                this.pasteHintTimer = null;
+            }, duration);
         },
 
         async processUrl() {
@@ -706,12 +791,22 @@ function mediaDownloader() {
             }
         },
 
-        pollTaskStatus(taskId) {
+        stopPolling() {
             if (this.statusPollTimer) {
-                clearInterval(this.statusPollTimer);
+                clearTimeout(this.statusPollTimer);
+                this.statusPollTimer = null;
             }
+        },
 
-            this.statusPollTimer = setInterval(async () => {
+        pollTaskStatus(taskId) {
+            this.stopPolling();
+
+            const pollNext = async () => {
+                // If task was cancelled, changed, or downloading state stopped, abort polling
+                if (this.activeTaskId !== taskId || !this.downloading) {
+                    return;
+                }
+
                 try {
                     const response = await fetch(`/api/media/download-ticket/${taskId}/status`, {
                         headers: {
@@ -720,14 +815,25 @@ function mediaDownloader() {
                         }
                     });
 
+                    // Check again in case state changed during network await
+                    if (this.activeTaskId !== taskId || !this.downloading) {
+                        return;
+                    }
+
                     if (!response.ok) {
+                        // Retry sequentially after 1 second if network blip
+                        this.statusPollTimer = setTimeout(pollNext, 1000);
                         return;
                     }
 
                     const data = await response.json();
 
+                    if (this.activeTaskId !== taskId || !this.downloading) {
+                        return;
+                    }
+
                     if (!data.success) {
-                        clearInterval(this.statusPollTimer);
+                        this.stopPolling();
                         this.disableLeaveWarning();
                         this.downloading = false;
                         this.downloadStarted = false;
@@ -746,32 +852,47 @@ function mediaDownloader() {
                     this.progressEtaHuman = data.eta_human || '';
 
                     if (data.status === 'completed') {
-                        clearInterval(this.statusPollTimer);
+                        this.stopPolling();
                         this.progressPercent = 100;
                         this.progressStage = 'completed';
                         this.progressMessage = 'Media preparation complete!';
                         this.completeDownload({ download_url: data.download_url });
+                        return;
                     } else if (data.status === 'failed') {
-                        clearInterval(this.statusPollTimer);
+                        this.stopPolling();
                         this.disableLeaveWarning();
                         this.downloading = false;
                         this.downloadStarted = false;
                         this.downloadError = data.error?.message || data.error || data.message || 'Media preparation failed on the server.';
                         this.activeTaskId = null;
                         this.saveSessionState();
+                        return;
                     } else if (data.status === 'cancelled') {
-                        clearInterval(this.statusPollTimer);
+                        this.stopPolling();
                         this.disableLeaveWarning();
                         this.downloading = false;
                         this.downloadStarted = false;
                         this.activeTaskId = null;
                         this.saveSessionState();
+                        return;
                     }
-                } catch (err) {}
-            }, 600);
+
+                    // Still in progress: wait 750ms before initiating the next sequential request
+                    this.statusPollTimer = setTimeout(pollNext, 750);
+                } catch (err) {
+                    // On fetch network failure, retry sequentially after 1.5s if still active
+                    if (this.activeTaskId === taskId && this.downloading) {
+                        this.statusPollTimer = setTimeout(pollNext, 1500);
+                    }
+                }
+            };
+
+            // Start sequential polling immediately
+            pollNext();
         },
 
         completeDownload(data) {
+            this.stopPolling();
             this.disableLeaveWarning();
             this.downloading = false;
             this.downloadStarted = true;
@@ -785,22 +906,30 @@ function mediaDownloader() {
         triggerNativeDownload(downloadUrl) {
             if (!downloadUrl) return;
 
-            // 1. Primary mechanism: Hidden iframe stream request
-            // Safely triggers the Content-Disposition attachment download without navigating away or being blocked as a popup
+            // Programmatic <a> click is the modern, universally-recommended
+            // mechanism for triggering attachment downloads from JavaScript,
+            // including from timer/setInterval callbacks (no direct user
+            // gesture required for <a download> in Chrome, Firefox, Edge).
+            //
+            // Same-origin URL: the 'download' attribute is fully honoured.
+            //
+            // Safari / iOS: programmatic clicks from timer callbacks may be
+            // blocked. The visible "Download Manually" button in the UI
+            // is the guaranteed fallback for those browsers.
             try {
-                let iframe = document.getElementById('hzd_download_frame');
-                if (!iframe) {
-                    iframe = document.createElement('iframe');
-                    iframe.id = 'hzd_download_frame';
-                    iframe.style.display = 'none';
-                    iframe.style.width = '0';
-                    iframe.style.height = '0';
-                    iframe.style.border = 'none';
-                    document.body.appendChild(iframe);
-                }
-                iframe.src = downloadUrl;
+                const a = document.createElement('a');
+                a.href = downloadUrl;
+                a.download = '';    // empty: let Content-Disposition name the file
+                a.rel = 'noopener';
+                a.style.display = 'none';
+                document.body.appendChild(a);
+                a.click();
+                // Small delay before removal so the click event fully propagates
+                setTimeout(() => {
+                    try { document.body.removeChild(a); } catch (_) {}
+                }, 300);
             } catch (e) {
-                // 2. Direct browser navigation fallback for attachment streams
+                // Last-resort fallback: direct navigation
                 try {
                     window.location.assign(downloadUrl);
                 } catch (err) {
@@ -813,10 +942,7 @@ function mediaDownloader() {
             if (!this.activeTaskId) return;
 
             const taskIdToCancel = this.activeTaskId;
-            if (this.statusPollTimer) {
-                clearInterval(this.statusPollTimer);
-                this.statusPollTimer = null;
-            }
+            this.stopPolling();
 
             this.disableLeaveWarning();
             this.downloading = false;
@@ -851,10 +977,7 @@ function mediaDownloader() {
             this.lastDownloadUrl = '';
             this.activeTaskId = null;
             this.platformBadge = 'Auto-Detect';
-            if (this.statusPollTimer) {
-                clearInterval(this.statusPollTimer);
-                this.statusPollTimer = null;
-            }
+            this.stopPolling();
             this.disableLeaveWarning();
             sessionStorage.removeItem('hzd_search_state');
         },

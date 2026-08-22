@@ -46,7 +46,7 @@ return [
     */
     'max_concurrent_downloads' => (int) env('MAX_CONCURRENT_DOWNLOADS', 3),
     'task_timeout_seconds' => (int) env('MEDIA_TASK_TIMEOUT_SECONDS', 900), // 15 minutes max
-    'task_heartbeat_timeout_seconds' => (int) env('MEDIA_TASK_HEARTBEAT_TIMEOUT', 45), // 45s without status poll cancels task
+    'task_heartbeat_timeout_seconds' => (int) env('MEDIA_TASK_HEARTBEAT_TIMEOUT', 180), // 180s — mobile browsers throttle setInterval to 60s+ in background
 
     /*
     |--------------------------------------------------------------------------

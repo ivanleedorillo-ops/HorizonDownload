@@ -573,15 +573,20 @@ class MediaProcessor
             $longDim = max($actualWidth, $actualHeight);
 
             $tierPassed = match ($formatId) {
-                'res_2160', 'res_4k' => ($shortDim >= 2000 || $longDim >= 3600),
-                'res_1440', 'res_2k' => ($shortDim >= 1300 || $longDim >= 2300),
-                'res_1080', 'tiktok_hd', 'fb_hd' => ($shortDim >= 900 || $longDim >= 1600),
-                'res_720', 'best_video' => ($shortDim >= 600 || $longDim >= 1000),
-                'res_480' => ($shortDim >= 400 || $longDim >= 700),
-                'tiktok_sd', 'fb_sd', 'res_360' => ($shortDim >= 300 || $longDim >= 500),
-                'res_240' => ($shortDim >= 200 || $longDim >= 350),
-                'res_144' => true,
-                default => true,
+                // longDim = max(width, height) — works for both landscape AND portrait.
+                // For landscape 1920×1080: longDim=1920, shortDim=1080.
+                // For portrait 1080×1920: longDim=1920, shortDim=1080.   (same result — correct)
+                // For portrait  608×1080: longDim=1080, shortDim=608.    (longDim >= 900 → PASS — fixed)
+                // For portrait  720×1280: longDim=1280, shortDim=720.    (longDim >= 900 → PASS — fixed)
+                'res_2160', 'res_4k'              => ($longDim >= 2000 || $shortDim >= 1800),
+                'res_1440', 'res_2k'              => ($longDim >= 1300 || $shortDim >= 1100),
+                'res_1080', 'tiktok_hd', 'fb_hd' => ($longDim >= 900  || $shortDim >= 700),
+                'res_720',  'best_video'          => ($longDim >= 600  || $shortDim >= 500),
+                'res_480',  'tiktok_sd'           => ($longDim >= 400  || $shortDim >= 330),
+                'fb_sd',    'res_360'             => ($longDim >= 300  || $shortDim >= 250),
+                'res_240'                         => ($longDim >= 200  || $shortDim >= 160),
+                'res_144'                         => true,
+                default                           => true,
             };
 
             if (!$tierPassed) {
@@ -630,7 +635,7 @@ class MediaProcessor
             'created_at' => now()->timestamp,
         ];
 
-        Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes(60));
+        Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes((int) config('media.temp_file_lifetime_minutes', 60)));
 
         $this->updateTaskProgress($progressKey, [
             'status' => 'completed',
@@ -770,7 +775,7 @@ class MediaProcessor
                     'created_at' => now()->timestamp,
                 ];
 
-                Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes(60));
+                Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes((int) config('media.temp_file_lifetime_minutes', 60)));
 
                 $this->updateTaskProgress($progressKey, [
                     'status' => 'completed',
@@ -891,26 +896,38 @@ class MediaProcessor
                 $outputPath
             ];
         } else {
-            // Video pipeline: Determine if video codec can be directly stream-copied into MP4
-            // H.264/AVC stays on the ultra-fast direct stream copy path; VP9/AV1 remains fast for 4K/2K streams.
-            // HEVC/H.265 (hevc, h265, hev1, hvc1, bytevc1) is routed to libx264 for 100% universal device playback.
-            // When tiktok_sd is requested, bypass direct-copy to enforce proportional downscaling to standard definition.
-            $supportedDirectVideoCodecs = ['h264', 'avc1', 'avc', 'vp9', 'vp09', 'av1', 'av01'];
-            $isAudioCompatible = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
-            $isVideoDirectCompatible = in_array($sourceVideoCodec, $supportedDirectVideoCodecs, true) && $formatId !== 'tiktok_sd';
+            // Codec compatibility policy:
+            // H.264/AVC  → always stream-copy (universally compatible)
+            // VP9 / AV1  → stream-copy ONLY for resolutions above 1080p (1440p, 2160p);
+            //              transcode to H.264 for ≤1080p for mobile/iOS Gallery compatibility.
+            //              Transcoding 4K VP9→H264 is impractical (20-60+ min), so we keep
+            //              VP9/AV1 at high resolutions and accept the reduced mobile compatibility.
+            // HEVC/H.265 → always transcode to H.264 (current behavior, unchanged)
+            // tiktok_sd  → always transcode + downscale (current behavior, unchanged)
+            $isHighResolution     = ($sourceWidth > 1920 || $sourceHeight > 1920);
+            $isH264Native         = in_array($sourceVideoCodec, ['h264', 'avc1', 'avc'], true);
+            $isVp9OrAv1           = in_array($sourceVideoCodec, ['vp9', 'vp09', 'av1', 'av01'], true);
+            $isAudioCompatible    = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
+            $sourceAudioChannels  = (int) ($preProbe['audio_channels'] ?? 2);
+            $needsAudioDownmix    = ($hasAudio && $sourceAudioChannels > 2); // 5.1 → stereo for mobile
+
+            // VP9/AV1: stream-copy only when resolution exceeds 1080p
+            $isVideoDirectCompatible =
+                ($isH264Native && $formatId !== 'tiktok_sd')
+                || ($isVp9OrAv1 && $isHighResolution && $formatId !== 'tiktok_sd');
 
             if ($isVideoDirectCompatible) {
-                $msg = $isAudioCompatible 
+                $msg = $isAudioCompatible && !$needsAudioDownmix
                     ? 'Optimizing MP4 container for universal playback (faststart)...'
-                    : 'Converting audio to standard AAC and optimizing MP4 container...';
+                    : 'Converting audio to standard AAC stereo and optimizing MP4 container...';
 
                 $this->updateTaskProgress($progressKey, [
-                    'status' => 'processing',
-                    'stage' => 'optimizing',
+                    'status'  => 'processing',
+                    'stage'   => 'optimizing',
                     'percent' => 92,
                     'message' => $msg,
                     'speed_human' => null,
-                    'eta_human' => null,
+                    'eta_human'   => null,
                 ], true);
 
                 $ffmpegCmd = [
@@ -921,7 +938,7 @@ class MediaProcessor
                     '-c:v', 'copy',
                 ];
 
-                if ($isAudioCompatible) {
+                if ($isAudioCompatible && !$needsAudioDownmix) {
                     $ffmpegCmd[] = '-c:a';
                     $ffmpegCmd[] = 'copy';
                 } else {
@@ -929,25 +946,32 @@ class MediaProcessor
                     $ffmpegCmd[] = 'aac';
                     $ffmpegCmd[] = '-b:a';
                     $ffmpegCmd[] = '192k';
+                    if ($needsAudioDownmix) {
+                        // Downmix 5.1/multi-channel → stereo for mobile player compatibility
+                        $ffmpegCmd[] = '-ac';
+                        $ffmpegCmd[] = '2';
+                    }
                 }
 
                 $ffmpegCmd[] = '-movflags';
                 $ffmpegCmd[] = '+faststart';
                 $ffmpegCmd[] = $outputPath;
             } else {
-                // Incompatible video codecs or tiktok_sd: Fast transcode to universal H.264
+                // Incompatible video codecs (VP9/AV1 at ≤1080p, HEVC, other) or tiktok_sd:
+                // Fast transcode to universal H.264. Resolution (width×height) is always
+                // preserved — only the codec changes. No -vf scale filter is applied here.
                 $isTikTokSd = ($formatId === 'tiktok_sd');
-                $targetMsg = $isTikTokSd 
-                    ? "Scaling and optimizing video to standard definition (SD)..." 
+                $targetMsg = $isTikTokSd
+                    ? "Scaling and optimizing video to standard definition (SD)..."
                     : "Converting {$sourceVideoCodec} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...";
 
                 $this->updateTaskProgress($progressKey, [
-                    'status' => 'processing',
-                    'stage' => 'transcoding_video',
-                    'percent' => 86,
-                    'message' => $targetMsg,
+                    'status'      => 'processing',
+                    'stage'       => 'transcoding_video',
+                    'percent'     => 86,
+                    'message'     => $targetMsg,
                     'speed_human' => null,
-                    'eta_human' => null,
+                    'eta_human'   => null,
                 ], true);
 
                 $ffmpegCmd = [
@@ -972,11 +996,29 @@ class MediaProcessor
                 $ffmpegCmd = array_merge($ffmpegCmd, [
                     '-c:a', 'aac',
                     '-b:a', '192k',
+                ]);
+
+                if ($needsAudioDownmix) {
+                    // Downmix 5.1/multi-channel → stereo for mobile player compatibility
+                    $ffmpegCmd[] = '-ac';
+                    $ffmpegCmd[] = '2';
+                }
+
+                $ffmpegCmd = array_merge($ffmpegCmd, [
                     '-movflags', '+faststart',
                     '-progress', 'pipe:1',
-                    $outputPath
+                    $outputPath,
                 ]);
             }
+        }
+
+        // Self-heartbeat: the background process writes its own heartbeat before
+        // the synchronous FFmpeg run. During stream-copy (no -progress pipe output)
+        // the frontend poll is the only other heartbeat source; if the browser tab
+        // is backgrounded on mobile, polls can stall for 60s+, risking the
+        // heartbeat timeout. Writing here ensures the task survives the FFmpeg pass.
+        if ($progressKey) {
+            $this->updateTaskProgress($progressKey, ['last_heartbeat_touch' => true], false);
         }
 
         // Execute FFmpeg normalization process with real-time progress parsing
@@ -1325,15 +1367,15 @@ class MediaProcessor
     public function buildFormatSelector(string $formatId): string
     {
         return match ($formatId) {
-            'res_2160', 'res_4k' => 'bestvideo[height=2160]+bestaudio/bestvideo[width=3840]+bestaudio/bestvideo[height<=2160][height>=2000]+bestaudio/bestvideo[width<=3840][width>=3600]+bestaudio',
-            'res_1440', 'res_2k' => 'bestvideo[height=1440]+bestaudio/bestvideo[width=2560]+bestaudio/bestvideo[height<=1440][height>=1300]+bestaudio/bestvideo[width<=2560][width>=2300]+bestaudio',
-            'res_1080', 'tiktok_hd', 'fb_hd' => 'bestvideo[height=1080]+bestaudio/bestvideo[width=1920]+bestaudio/bestvideo[height<=1080][height>=900]+bestaudio/bestvideo[width<=1920][width>=1600]+bestaudio',
-            'res_720', 'best_video' => 'bestvideo[height=720]+bestaudio/bestvideo[width=1280]+bestaudio/bestvideo[height<=720][height>=600]+bestaudio/bestvideo[width<=1280][width>=1000]+bestaudio',
-            'res_480', 'tiktok_sd' => 'bestvideo[height=480]+bestaudio/bestvideo[width=854]+bestaudio/bestvideo[height<=480][height>=400]+bestaudio/bestvideo[width<=854][width>=700]+bestaudio',
-            'fb_sd' => 'bestvideo[height<=480]+bestaudio/best[height<=480]/bestvideo[height<=360]+bestaudio/best[height<=360]/best',
-            'res_360' => 'bestvideo[height=360]+bestaudio/bestvideo[width=640]+bestaudio/bestvideo[height<=360][height>=300]+bestaudio/18',
-            'res_240' => 'bestvideo[height<=240]+bestaudio/bestvideo[width<=426]+bestaudio',
-            'res_144' => 'bestvideo[height<=144]+bestaudio/bestvideo[width<=256]+bestaudio',
+            'res_2160', 'res_4k' => 'bestvideo[height=2160]+bestaudio/bestvideo[width=2160]+bestaudio/bestvideo[height=3840]+bestaudio/bestvideo[width=3840]+bestaudio/bestvideo[height<=2160][height>=2000]+bestaudio/bestvideo[width<=2160][width>=2000]+bestaudio/bestvideo[width<=3840][width>=3600]+bestaudio/bestvideo[height<=3840][height>=3600]+bestaudio',
+            'res_1440', 'res_2k' => 'bestvideo[height=1440]+bestaudio/bestvideo[width=1440]+bestaudio/bestvideo[height=2560]+bestaudio/bestvideo[width=2560]+bestaudio/bestvideo[height<=1440][height>=1300]+bestaudio/bestvideo[width<=1440][width>=1300]+bestaudio/bestvideo[width<=2560][width>=2300]+bestaudio/bestvideo[height<=2560][height>=2300]+bestaudio',
+            'res_1080', 'tiktok_hd', 'fb_hd' => 'bestvideo[height=1080]+bestaudio/bestvideo[width=1080]+bestaudio/bestvideo[height=1920]+bestaudio/bestvideo[width=1920]+bestaudio/bestvideo[height<=1920][height>=1600]+bestaudio/bestvideo[width<=1920][width>=1600]+bestaudio/bestvideo[width<=1080][width>=900]+bestaudio/bestvideo[height<=1080][height>=900]+bestaudio',
+            'res_720', 'best_video' => 'bestvideo[height=720]+bestaudio/bestvideo[width=720]+bestaudio/bestvideo[height=1280]+bestaudio/bestvideo[width=1280]+bestaudio/bestvideo[height<=1280][height>=1000]+bestaudio/bestvideo[width<=1280][width>=1000]+bestaudio/bestvideo[width<=720][width>=600]+bestaudio/bestvideo[height<=720][height>=600]+bestaudio',
+            'res_480', 'tiktok_sd' => 'bestvideo[height=480]+bestaudio/bestvideo[width=480]+bestaudio/bestvideo[height=854]+bestaudio/bestvideo[width=854]+bestaudio/bestvideo[height<=854][height>=700]+bestaudio/bestvideo[width<=854][width>=700]+bestaudio/bestvideo[width<=540][width>=400]+bestaudio/bestvideo[height<=480][height>=400]+bestaudio',
+            'fb_sd' => 'bestvideo[width<=540][width>=300]+bestaudio/bestvideo[height<=540][height>=300]+bestaudio/bestvideo[height<=480]+bestaudio/bestvideo[width<=480]+bestaudio/best[height<=480]/best[width<=480]/bestvideo[height<=360]+bestaudio/bestvideo[width<=360]+bestaudio/best[height<=360]/best[width<=360]/best[format_id=sd]/best',
+            'res_360' => 'bestvideo[height=360]+bestaudio/bestvideo[width=360]+bestaudio/bestvideo[height=640]+bestaudio/bestvideo[width=640]+bestaudio/bestvideo[height<=360][height>=300]+bestaudio/bestvideo[width<=360][width>=300]+bestaudio/bestvideo[height<=640][height>=500]+bestaudio/bestvideo[width<=640][width>=500]+bestaudio/18',
+            'res_240' => 'bestvideo[height<=240]+bestaudio/bestvideo[width<=240]+bestaudio/bestvideo[height<=426][height>=360]+bestaudio/bestvideo[width<=426][width>=360]+bestaudio',
+            'res_144' => 'bestvideo[height<=144]+bestaudio/bestvideo[width<=144]+bestaudio/bestvideo[height<=256]+bestaudio/bestvideo[width<=256]+bestaudio',
             default => 'bestvideo+bestaudio',
         };
     }

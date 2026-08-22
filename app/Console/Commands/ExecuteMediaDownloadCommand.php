@@ -68,18 +68,15 @@ class ExecuteMediaDownloadCommand extends Command
             // Process the download with progress callback
             $result = $mediaProcessor->processDownload($url, $formatId, $platformSlug, $taskId);
 
-            // Fetch the updated task state
-            $task = Cache::get("download_task:{$taskId}") ?? $task;
-            $task['status'] = 'completed';
-            $task['stage'] = 'ready';
-            $task['percent'] = 100;
-            $task['message'] = 'Media is ready for download.';
-            $task['download_url'] = $result['download_url'];
-            $task['filename'] = $result['filename'];
-            $task['filesize'] = $result['filesize'];
-            $task['ticket_id'] = $result['ticket_id'];
+            // processDownload() has already written the correct final state
+            // (status=completed, stage=ready, download_url, ticket_id, etc.)
+            // Only extend the cache TTL so the state survives long enough for
+            // session-restore if the user returns to the tab after an hour.
+            $completedTask = Cache::get("download_task:{$taskId}");
+            if ($completedTask) {
+                Cache::put("download_task:{$taskId}", $completedTask, 3600);
+            }
 
-            Cache::put("download_task:{$taskId}", $task, 3600);
             $processManager->unregisterActiveTask($taskId);
 
             Log::info('ExecuteMediaDownloadCommand completed successfully', [
