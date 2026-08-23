@@ -546,6 +546,7 @@ function mediaDownloader() {
         pasteHint: '',
         pasteHintTimer: null,
         media: null,
+        analysisId: '',
         selectedFormat: '',
         lastSelectedFormat: '',
         downloading: false,
@@ -714,7 +715,9 @@ function mediaDownloader() {
 
                 if (data.success && data.media) {
                     this.media = data.media;
-                    this.selectedFormat = data.media.formats.length > 0 ? data.media.formats[0].format_id : '';
+                    this.analysisId = data.analysis_id || '';
+                    const selections = data.selections || data.media.formats || [];
+                    this.selectedFormat = selections.length > 0 ? (selections[0].selection_id || selections[0].format_id) : '';
                     this.lastSelectedFormat = this.selectedFormat;
                     this.state = 'success';
                     this.saveSessionState();
@@ -762,8 +765,8 @@ function mediaDownloader() {
                         'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content')
                     },
                     body: JSON.stringify({
-                        url: this.url,
-                        format_id: this.selectedFormat
+                        analysis_id: this.analysisId,
+                        selection_id: this.selectedFormat
                     })
                 });
 
@@ -970,6 +973,7 @@ function mediaDownloader() {
             this.errorMessage = '';
             this.downloadError = '';
             this.media = null;
+            this.analysisId = '';
             this.selectedFormat = '';
             this.lastSelectedFormat = '';
             this.downloading = false;
@@ -988,6 +992,7 @@ function mediaDownloader() {
                     url: this.url,
                     state: this.state,
                     media: this.media,
+                    analysisId: this.analysisId,
                     selectedFormat: this.selectedFormat,
                     lastSelectedFormat: this.lastSelectedFormat,
                     activeTaskId: this.activeTaskId,
@@ -1006,6 +1011,7 @@ function mediaDownloader() {
                     this.url = data.url || '';
                     this.state = data.state || 'idle';
                     this.media = data.media || null;
+                    this.analysisId = data.analysisId || '';
                     this.selectedFormat = data.selectedFormat || '';
                     this.lastSelectedFormat = data.lastSelectedFormat || '';
                     this.downloadStarted = data.downloadStarted || false;

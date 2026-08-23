@@ -1,0 +1,29 @@
+{
+  "id": "7987654321098765432",
+  "title": "High Efficiency TikTok Video",
+  "thumbnail": "https://p16-sign.tiktokcdn.com/tos-maliva-p-0068/sample_hevc_thumb.jpeg",
+  "duration": 18,
+  "uploader": "hevc_creator",
+  "creator": "hevc_creator",
+  "webpage_url": "https://www.tiktok.com/@hevc_creator/video/7987654321098765432",
+  "width": 720,
+  "height": 1280,
+  "vcodec": "hevc",
+  "acodec": "aac",
+  "filesize": 6200000,
+  "hd_url": "https://v16m-default.tiktokcdn.com/sample_hevc_play.mp4",
+  "sd_url": "https://v16m-default.tiktokcdn.com/sample_hevc_sd.mp4",
+  "audio_url": "https://sf16-ies-music.tiktokcdn.com/sample_hevc_audio.mp3",
+  "formats": [
+    {
+      "format_id": "download_addr-hevc",
+      "ext": "mp4",
+      "vcodec": "hevc",
+      "acodec": "aac",
+      "width": 720,
+      "height": 1280,
+      "filesize": 6200000,
+      "url": "https://v16m-default.tiktokcdn.com/sample_hevc_play.mp4"
+    }
+  ]
+}

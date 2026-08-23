@@ -44,10 +44,11 @@ class ProcessMediaJob implements ShouldQueue
                 'result_payload' => $metadata->toArray(),
             ]);
         } catch (\Throwable $e) {
-            Log::warning('ProcessMediaJob failed', [
+            Log::warning('ProcessMediaJob failed', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'job_id' => $this->jobId,
                 'error' => $e->getMessage(),
-            ]);
+            ]));
+
 
             $record->update([
                 'status' => 'failed',

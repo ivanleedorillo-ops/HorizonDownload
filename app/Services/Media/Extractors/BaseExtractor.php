@@ -35,7 +35,6 @@ abstract class BaseExtractor
             '--dump-single-json',
             '--no-playlist',
             '--no-warnings',
-            '--no-check-certificates',
             '--ignore-errors',
             '--no-color',
             '--format-sort', 'res,vcodec:h264,vcodec:vp9,vcodec:av1,fps',
@@ -65,10 +64,10 @@ abstract class BaseExtractor
         try {
             $process->run();
         } catch (\Throwable $e) {
-            Log::error('Media extractor process failure', [
+            Log::error('Media extractor process failure', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'error' => $e->getMessage(),
                 'url' => $url,
-            ]);
+            ]));
             throw new MediaProcessingException('External media extractor encountered an execution error.');
         }
 
@@ -76,11 +75,11 @@ abstract class BaseExtractor
         $errorOutput = trim($process->getErrorOutput());
 
         if (empty($output)) {
-            Log::warning('Media extraction empty output', [
+            Log::warning('Media extraction empty output', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'error' => $errorOutput,
                 'exit_code' => $process->getExitCode(),
                 'url' => $url,
-            ]);
+            ]));
 
             if (str_contains(strtolower($errorOutput), 'private') || str_contains(strtolower($errorOutput), 'login') || str_contains(strtolower($errorOutput), 'not available')) {
                 throw new MediaUnavailableException('This media is unavailable, private, or restricted.');
@@ -97,9 +96,13 @@ abstract class BaseExtractor
         }
 
         if ($data === null || $data === [] || !is_array($data)) {
-            Log::warning('Invalid or null JSON returned by media extractor', ['raw' => substr($output, 0, 500), 'url' => $url]);
+            Log::warning('Invalid or null JSON returned by media extractor', \App\Services\Security\LogSanitizer::sanitizeContext([
+                'url' => $url,
+            ]));
             throw new MediaUnavailableException('This media is unavailable, private, or has been removed from the platform.');
         }
+
+
 
         return $data;
     }

@@ -1,0 +1,131 @@
+{
+  "id": "dQw4w9WgXcQ",
+  "title": "Rick Astley - Never Gonna Give You Up (Official Music Video)",
+  "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+  "duration": 213,
+  "uploader": "Rick Astley",
+  "channel": "Rick Astley",
+  "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "formats": [
+    {
+      "format_id": "313",
+      "format_note": "2160p",
+      "ext": "webm",
+      "vcodec": "vp9",
+      "acodec": "none",
+      "width": 3840,
+      "height": 2160,
+      "fps": 30,
+      "filesize": 420000000,
+      "tbr": 18500.5
+    },
+    {
+      "format_id": "271",
+      "format_note": "1440p",
+      "ext": "webm",
+      "vcodec": "vp9",
+      "acodec": "none",
+      "width": 2560,
+      "height": 1440,
+      "fps": 30,
+      "filesize": 220000000,
+      "tbr": 9500.0
+    },
+    {
+      "format_id": "137",
+      "format_note": "1080p",
+      "ext": "mp4",
+      "vcodec": "avc1.640028",
+      "acodec": "none",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "filesize": 115000000,
+      "tbr": 4500.0
+    },
+    {
+      "format_id": "248",
+      "format_note": "1080p",
+      "ext": "webm",
+      "vcodec": "vp9",
+      "acodec": "none",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "filesize": 85000000,
+      "tbr": 3200.0
+    },
+    {
+      "format_id": "136",
+      "format_note": "720p",
+      "ext": "mp4",
+      "vcodec": "avc1.4d401f",
+      "acodec": "none",
+      "width": 1280,
+      "height": 720,
+      "fps": 30,
+      "filesize": 55000000,
+      "tbr": 2300.0
+    },
+    {
+      "format_id": "135",
+      "format_note": "480p",
+      "ext": "mp4",
+      "vcodec": "avc1.4d401e",
+      "acodec": "none",
+      "width": 854,
+      "height": 480,
+      "fps": 30,
+      "filesize": 32000000,
+      "tbr": 1200.0
+    },
+    {
+      "format_id": "134",
+      "format_note": "360p",
+      "ext": "mp4",
+      "vcodec": "avc1.4d4015",
+      "acodec": "none",
+      "width": 640,
+      "height": 360,
+      "fps": 30,
+      "filesize": 18000000,
+      "tbr": 650.0
+    },
+    {
+      "format_id": "133",
+      "format_note": "240p",
+      "ext": "mp4",
+      "vcodec": "avc1.4d400c",
+      "acodec": "none",
+      "width": 426,
+      "height": 240,
+      "fps": 30,
+      "filesize": 9500000,
+      "tbr": 350.0
+    },
+    {
+      "format_id": "140",
+      "format_note": "medium",
+      "ext": "m4a",
+      "vcodec": "none",
+      "acodec": "mp4a.40.2",
+      "width": null,
+      "height": null,
+      "asr": 44100,
+      "filesize": 3400000,
+      "tbr": 129.5
+    },
+    {
+      "format_id": "251",
+      "format_note": "medium",
+      "ext": "webm",
+      "vcodec": "none",
+      "acodec": "opus",
+      "width": null,
+      "height": null,
+      "asr": 48000,
+      "filesize": 3600000,
+      "tbr": 135.0
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "7123456789012345678",
+  "title": "Creative TikTok Dance and Trends #viral #fyp",
+  "description": "Creative TikTok Dance and Trends #viral #fyp",
+  "thumbnail": "https://p16-sign.tiktokcdn.com/tos-maliva-p-0068/sample_thumb.jpeg",
+  "duration": 25,
+  "uploader": "creative_dancer",
+  "creator": "creative_dancer",
+  "webpage_url": "https://www.tiktok.com/@creative_dancer/video/7123456789012345678",
+  "width": 1080,
+  "height": 1920,
+  "vcodec": "h264",
+  "acodec": "aac",
+  "filesize": 12500000,
+  "hd_url": "https://v16m-default.tiktokcdn.com/sample_hd_play.mp4",
+  "sd_url": "https://v16m-default.tiktokcdn.com/sample_sd_play.mp4",
+  "audio_url": "https://sf16-ies-music.tiktokcdn.com/sample_audio.mp3",
+  "formats": [
+    {
+      "format_id": "download_addr-0",
+      "ext": "mp4",
+      "vcodec": "h264",
+      "acodec": "aac",
+      "width": 1080,
+      "height": 1920,
+      "filesize": 12500000,
+      "url": "https://v16m-default.tiktokcdn.com/sample_hd_play.mp4"
+    }
+  ]
+}

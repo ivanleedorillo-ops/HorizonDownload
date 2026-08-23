@@ -1,0 +1,35 @@
+{
+  "id": "progressiveSample",
+  "title": "Progressive Test Video",
+  "thumbnail": "https://i.ytimg.com/vi/progressiveSample/hqdefault.jpg",
+  "duration": 60,
+  "uploader": "Progressive Channel",
+  "channel": "Progressive Channel",
+  "webpage_url": "https://www.youtube.com/watch?v=progressiveSample",
+  "formats": [
+    {
+      "format_id": "22",
+      "format_note": "720p",
+      "ext": "mp4",
+      "vcodec": "avc1.64001F",
+      "acodec": "mp4a.40.2",
+      "width": 1280,
+      "height": 720,
+      "fps": 30,
+      "filesize": 15000000,
+      "url": "https://rr1---sn-sample.googlevideo.com/videoplayback?expire=12345"
+    },
+    {
+      "format_id": "18",
+      "format_note": "360p",
+      "ext": "mp4",
+      "vcodec": "avc1.42001E",
+      "acodec": "mp4a.40.2",
+      "width": 640,
+      "height": 360,
+      "fps": 30,
+      "filesize": 7000000,
+      "url": "https://rr2---sn-sample.googlevideo.com/videoplayback?expire=12345"
+    }
+  ]
+}

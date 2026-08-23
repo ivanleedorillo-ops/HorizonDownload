@@ -38,12 +38,12 @@ class ExecuteMediaDownloadCommand extends Command
 
         $currentPid = getmypid();
 
-        Log::info('ExecuteMediaDownloadCommand started', [
+        Log::info('ExecuteMediaDownloadCommand started', \App\Services\Security\LogSanitizer::sanitizeContext([
             'taskId' => $taskId,
             'pid' => $currentPid,
             'url' => $url,
             'formatId' => $formatId,
-        ]);
+        ]));
 
         $task = Cache::get("download_task:{$taskId}") ?? [
             'task_id' => $taskId,
@@ -79,20 +79,21 @@ class ExecuteMediaDownloadCommand extends Command
 
             $processManager->unregisterActiveTask($taskId);
 
-            Log::info('ExecuteMediaDownloadCommand completed successfully', [
+            Log::info('ExecuteMediaDownloadCommand completed successfully', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'taskId' => $taskId,
-                'ticketId' => $result['ticket_id'],
                 'filesize' => $result['filesize'],
-            ]);
+            ]));
 
             return Command::SUCCESS;
         } catch (\Throwable $e) {
-            Log::error('ExecuteMediaDownloadCommand failed', [
+            Log::error('ExecuteMediaDownloadCommand failed', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'taskId' => $taskId,
                 'error' => $e->getMessage(),
                 'url' => $url,
                 'formatId' => $formatId,
-            ]);
+            ]));
+
+
 
             $task = Cache::get("download_task:{$taskId}") ?? $task;
             $task['status'] = 'failed';

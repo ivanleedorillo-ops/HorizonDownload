@@ -153,12 +153,12 @@ class ProcessManager
             $this->registerActiveTask($taskId);
         }
 
-        Log::info('Media preparation background task launched', [
+        Log::info('Media preparation background task launched', \App\Services\Security\LogSanitizer::sanitizeContext([
             'taskId' => $taskId,
             'pid' => $pid,
             'url' => $url,
             'formatId' => $formatId,
-        ]);
+        ]));
 
         return $initialTaskState;
     }
@@ -187,7 +187,10 @@ class ProcessManager
             $process->run();
             return true;
         } catch (\Throwable $e) {
-            Log::warning('Failed to terminate process tree', ['pid' => $pid, 'error' => $e->getMessage()]);
+            Log::warning('Failed to terminate process tree', \App\Services\Security\LogSanitizer::sanitizeContext([
+                'pid' => $pid,
+                'error' => $e->getMessage(),
+            ]));
             return false;
         }
     }
@@ -213,7 +216,10 @@ class ProcessManager
 
         $this->unregisterActiveTask($taskId);
 
-        Log::info('Media preparation task cancelled', ['taskId' => $taskId, 'pid' => $pid]);
+        Log::info('Media preparation task cancelled', \App\Services\Security\LogSanitizer::sanitizeContext([
+            'taskId' => $taskId,
+            'pid' => $pid,
+        ]));
 
         return true;
     }
@@ -264,7 +270,10 @@ class ProcessManager
                 $task['status'] = 'cancelled';
                 $task['error'] = 'Task was abandoned by client.';
                 Cache::put("download_task:{$taskId}", $task, 60);
-                Log::info('Pruned abandoned media task', ['taskId' => $taskId, 'pid' => $pid]);
+                Log::info('Pruned abandoned media task', \App\Services\Security\LogSanitizer::sanitizeContext([
+                    'taskId' => $taskId,
+                    'pid' => $pid,
+                ]));
                 continue;
             }
 
@@ -273,4 +282,5 @@ class ProcessManager
 
         Cache::put(self::ACTIVE_TASKS_KEY, $updatedTasks, 3600);
     }
+
 }

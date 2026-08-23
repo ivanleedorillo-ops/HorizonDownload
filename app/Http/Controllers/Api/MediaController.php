@@ -9,8 +9,13 @@ use App\Exceptions\UnsupportedPlatformException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\ProcessMediaRequest;
 use App\Models\ProcessingJob;
+use App\Services\Media\AnalysisService;
 use App\Services\Media\MediaService;
+use App\Services\Media\PlatformDetector;
+use App\Services\Security\LogSanitizer;
 use App\Services\Security\RateLimitService;
+use App\Services\Security\SafeRedirectResolver;
+use App\Services\Security\UrlValidator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -21,33 +26,46 @@ class MediaController extends Controller
     public function __construct(
         protected MediaService $mediaService,
         protected RateLimitService $rateLimitService,
+        protected AnalysisService $analysisService,
+        protected UrlValidator $urlValidator,
+        protected PlatformDetector $platformDetector,
+        protected SafeRedirectResolver $safeRedirectResolver,
     ) {}
 
     /**
-     * Process a video URL and return immediate metadata or an async job reference.
+     * Process a video URL, extract metadata, and issue an immutable analysis session with safe selection capabilities.
      */
     public function process(ProcessMediaRequest $request): JsonResponse
     {
         try {
             $this->rateLimitService->hitProcessLimit($request);
-            $url = $request->input('url');
+            $rawUrl = $request->input('url');
 
-            if ($request->boolean('async')) {
-                $job = $this->mediaService->dispatchAsyncProcess($url);
-                return response()->json([
-                    'success' => true,
-                    'async' => true,
-                    'job_id' => $job->job_id,
-                    'status' => $job->status,
-                ]);
+            // 1. Enforce platform allowlist syntax checks before performing any outbound HTTP request
+            $host = parse_url($rawUrl, PHP_URL_HOST);
+            if (empty($host) && !preg_match('~^[a-zA-Z][a-zA-Z0-9+.-]*://~', $rawUrl)) {
+                $host = parse_url('https://' . $rawUrl, PHP_URL_HOST);
             }
 
-            $metadata = $this->mediaService->extractMetadata($url);
+            if (empty($host) || !$this->urlValidator->isAllowedPlatformHost($host)) {
+                throw new UnsupportedPlatformException('This platform or URL is not currently supported.');
+            }
+
+            // 2. Follow and validate any redirects safely with DNS pinning and platform allowlist enforcement on every hop
+            $normalizedUrl = $this->safeRedirectResolver->resolvePlatformUrl($rawUrl);
+            $detection = $this->platformDetector->detect($normalizedUrl);
+            $platformSlug = $detection['slug'];
+
+            $metadata = $this->mediaService->extractMetadata($normalizedUrl);
+            $analysisData = $this->analysisService->createAnalysis($metadata, $normalizedUrl, $platformSlug);
 
             return response()->json([
                 'success' => true,
                 'async' => false,
-                'media' => $metadata->toArray(),
+                'analysis_id' => $analysisData['analysis_id'],
+                'expires_at' => $analysisData['expires_at'],
+                'media' => $analysisData['media'],
+                'selections' => $analysisData['selections'],
             ]);
 
         } catch (RateLimitExceededException $e) {
@@ -87,10 +105,10 @@ class MediaController extends Controller
             ], 404);
 
         } catch (\Throwable $e) {
-            Log::error('API media processing unexpected error', [
+            Log::error('API media processing unexpected error', LogSanitizer::sanitizeContext([
                 'error' => $e->getMessage(),
-                'url' => $request->input('url'),
-            ]);
+                'url' => (string) $request->input('url', ''),
+            ]));
 
             return response()->json([
                 'success' => false,
@@ -133,45 +151,57 @@ class MediaController extends Controller
     }
 
     /**
-     * Create an asynchronous download preparation task.
+     * Create an asynchronous download preparation task using server-issued analysis and selection capabilities.
      */
     public function createDownloadTicket(Request $request): JsonResponse
     {
         $request->validate([
-            'url' => ['required', 'string', 'url'],
-            'format_id' => ['required', 'string', 'max:50'],
-            'sync' => ['nullable', 'boolean'],
+            'analysis_id' => ['required', 'string', 'max:80'],
+            'selection_id' => ['required', 'string', 'max:80'],
+            'url' => ['prohibited'],
+            'format' => ['prohibited'],
+            'format_id' => ['prohibited'],
+            'quality' => ['prohibited'],
+            'sync' => ['prohibited'],
+            'output_path' => ['prohibited'],
+            'ffmpeg_args' => ['prohibited'],
+            'ytdlp_args' => ['prohibited'],
         ]);
 
         try {
             $this->rateLimitService->hitDownloadLimit($request);
 
-            // If sync is requested (e.g. CLI or internal test), prepare synchronously
-            if ($request->boolean('sync')) {
-                @set_time_limit(0);
-                @ini_set('memory_limit', '512M');
+            $analysisId = $request->input('analysis_id');
+            $selectionId = $request->input('selection_id');
 
-                $result = $this->mediaService->prepareDownload(
-                    $request->input('url'),
-                    $request->input('format_id')
-                );
+            $resolved = $this->analysisService->resolveSelection($analysisId, $selectionId);
+
+            if ($resolved === null) {
+                $analysis = $this->analysisService->getAnalysis($analysisId);
+                if ($analysis === null) {
+                    return response()->json([
+                        'success' => false,
+                        'error' => [
+                            'code' => 'ANALYSIS_NOT_FOUND',
+                            'message' => 'The media analysis session was not found or has expired. Please analyze the link again.',
+                        ],
+                    ], 404);
+                }
 
                 return response()->json([
-                    'success' => true,
-                    'async' => false,
-                    'status' => 'completed',
-                    'download_url' => $result['download_url'],
-                    'ticket_id' => $result['ticket_id'] ?? null,
-                    'filename' => $result['filename'],
-                    'filesize' => $result['filesize'],
-                ]);
+                    'success' => false,
+                    'error' => [
+                        'code' => 'INVALID_SELECTION',
+                        'message' => 'The requested format selection is invalid or does not belong to this analysis session.',
+                    ],
+                ], 422);
             }
 
-            // Start non-blocking background task (returns in ~15ms)
-            $task = $this->mediaService->startAsyncPreparation(
-                $request->input('url'),
-                $request->input('format_id')
-            );
+            $sourceUrl = $resolved['analysis']['source_url'];
+            $internalFormatId = $resolved['selection']['format_id'];
+
+            // Start non-blocking background task using server-verified parameters
+            $task = $this->mediaService->startAsyncPreparation($sourceUrl, $internalFormatId);
 
             return response()->json([
                 'success' => true,
@@ -209,17 +239,17 @@ class MediaController extends Controller
             ], 422);
 
         } catch (\Throwable $e) {
-            Log::error('Download ticket creation failed', [
+            Log::error('Download ticket creation failed', LogSanitizer::sanitizeContext([
                 'error' => $e->getMessage(),
-                'url' => $request->input('url'),
-                'format' => $request->input('format_id'),
-            ]);
+                'analysis_id' => (string) $request->input('analysis_id', ''),
+                'selection_id' => (string) $request->input('selection_id', ''),
+            ]));
 
             return response()->json([
                 'success' => false,
                 'error' => [
                     'code' => 'DOWNLOAD_PREPARATION_FAILED',
-                    'message' => $e->getMessage() ?: 'An error occurred while preparing media for download.',
+                    'message' => 'An error occurred while preparing media for download.',
                 ],
             ], 500);
         }

@@ -117,13 +117,31 @@ class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
 
     protected function extractViaTikWm(string $url): array
     {
-        $ch = curl_init('https://www.tikwm.com/api/?hd=1&url=' . urlencode($url));
+        $apiUrl = 'https://www.tikwm.com/api/?hd=1&url=' . urlencode($url);
+        $validator = app(\App\Services\Security\UrlValidator::class);
+        $publicIps = $validator->resolvePublicIpAddresses('www.tikwm.com');
+        $pinnedIp = $publicIps[0];
+
+        $ch = curl_init($apiUrl);
+        if ($ch === false) {
+            throw new \RuntimeException('Failed to initialize cURL for TikTok extraction.');
+        }
+
+        $resolveEntry = \App\Services\Security\CurlResolveHelper::formatResolveEntry('www.tikwm.com', 443, $pinnedIp);
+        curl_setopt($ch, CURLOPT_RESOLVE, [$resolveEntry]);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
         curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
+        curl_setopt($ch, CURLOPT_USERAGENT, 'HorizonDownload/2.0');
         $res = curl_exec($ch);
+        $errno = curl_errno($ch);
         curl_close($ch);
+
+        if ($res === false || $errno !== 0) {
+            throw new \RuntimeException('Failed to connect to TikTok extraction API.');
+        }
 
         $json = json_decode($res, true);
         if (isset($json['data']) && is_array($json['data'])) {

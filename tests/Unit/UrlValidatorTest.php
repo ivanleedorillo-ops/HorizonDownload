@@ -2,18 +2,18 @@
 
 namespace Tests\Unit;
 
-use App\Services\Security\UrlValidator;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Tests\Support\TestableUrlValidator;
 
 class UrlValidatorTest extends TestCase
 {
-    protected UrlValidator $validator;
+    protected TestableUrlValidator $validator;
 
     protected function setUp(): void
     {
         parent::setUp();
-        $this->validator = new UrlValidator();
+        $this->validator = new TestableUrlValidator();
     }
 
     public function test_normalizes_standard_https_urls(): void

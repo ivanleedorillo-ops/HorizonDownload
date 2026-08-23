@@ -14,6 +14,25 @@ use Symfony\Component\Process\Process;
 
 class MediaProcessor
 {
+    public function __construct(
+        protected ?\App\Services\Security\SafeRedirectResolver $safeRedirectResolver = null
+    ) {
+        $this->safeRedirectResolver = $safeRedirectResolver ?? app(\App\Services\Security\SafeRedirectResolver::class);
+    }
+
+    /**
+     * Sanitize stderr and error strings to prevent leaking URLs, query tokens, or credentials in logs.
+     */
+    protected function sanitizeErrorOutput(?string $stderr): string
+    {
+        if (!$stderr) {
+            return '';
+        }
+        $sanitized = preg_replace('~https?://[^\s]+~i', '[URL_REDACTED]', $stderr);
+        $sanitized = preg_replace('~(?:token|auth|key|secret|cookie|sig)=[^&\s]+~i', '$1=[REDACTED]', $sanitized);
+        return substr($sanitized, 0, 500);
+    }
+
     /**
      * Ensure the temporary media storage directory exists and is secured.
      */
@@ -125,9 +144,12 @@ class MediaProcessor
             try {
                 return $this->processTikTokDownload($url, $formatId, $progressKey, $startTime, $randomHash);
             } catch (\Throwable $e) {
-                Log::warning('TikTok direct stream fallback triggered', ['error' => $e->getMessage()]);
+                Log::warning('TikTok direct stream fallback triggered', \App\Services\Security\LogSanitizer::sanitizeContext([
+                    'error' => $e->getMessage(),
+                ]));
             }
         }
+
 
         return $this->processGenericDownload($url, $formatId, $platformSlug, $progressKey, $startTime, $randomHash);
     }
@@ -164,7 +186,6 @@ class MediaProcessor
             '--newline',
             '--no-playlist',
             '--no-warnings',
-            '--no-check-certificates',
             '--socket-timeout', '30',
             '--retries', '3',
             '--fragment-retries', '3',
@@ -379,11 +400,11 @@ class MediaProcessor
                 'message' => 'Media processing timed out or encountered an execution failure.',
                 'error' => 'Media processing timed out or encountered an execution failure.',
             ], true);
-            Log::error('Media download process execution failed', [
+            Log::error('Media download process execution failed', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'error' => $e->getMessage(),
                 'url' => $url,
                 'formatId' => $formatId,
-            ]);
+            ]));
             throw new MediaProcessingException('Download processing failed to complete in the allotted time.');
         }
 
@@ -417,12 +438,12 @@ class MediaProcessor
         if (!$process->isSuccessful() || !file_exists($finalFile) || filesize($finalFile) < 10000) {
             $this->cleanTemporaryFiles($tempDir, $randomHash);
 
-            Log::warning('Primary yt-dlp download incomplete or failed; attempting alternate client retry', [
+            Log::warning('Primary yt-dlp download incomplete or failed; attempting alternate client retry', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
                 'stderr' => $process->getErrorOutput(),
                 'url' => $url,
                 'format' => $formatId,
-            ]);
+            ]));
 
             $fallbackCmd = [$python, '-m', 'yt_dlp'];
             if ($ffmpegBinary && file_exists($ffmpegBinary)) {
@@ -437,7 +458,6 @@ class MediaProcessor
                 '--newline',
                 '--no-playlist',
                 '--no-warnings',
-                '--no-check-certificates',
                 '--socket-timeout', '30',
                 '--retries', '3',
                 '--fragment-retries', '3',
@@ -505,12 +525,12 @@ class MediaProcessor
                 'error' => "The requested resolution format ({$formatId}) is not available on this media.",
             ], true);
 
-            Log::error('Requested media stream was not found or could not be downloaded', [
+            Log::error('Requested media stream was not found or could not be downloaded', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
                 'stderr' => $err,
                 'format' => $formatId,
                 'url' => $url,
-            ]);
+            ]));
 
             throw new MediaProcessingException("The requested resolution format ({$formatId}) is not available for this media.");
         }
@@ -558,11 +578,11 @@ class MediaProcessor
             // Mandatory Audio Track Verification for Video Downloads
             if (empty($probe['has_audio'])) {
                 @unlink($filePath);
-                Log::error('Video download audio verification FAIL — audio track missing', [
+                Log::error('Video download audio verification FAIL — audio track missing', \App\Services\Security\LogSanitizer::sanitizeContext([
                     'format_id' => $formatId,
                     'url' => $url,
                     'file' => $filePath,
-                ]);
+                ]));
                 throw new MediaProcessingException("The downloaded video does not contain an audio track. Download aborted to protect media integrity.");
             }
 
@@ -591,12 +611,12 @@ class MediaProcessor
 
             if (!$tierPassed) {
                 @unlink($filePath);
-                Log::error('Resolution quality validation FAIL', [
+                Log::error('Resolution quality validation FAIL', \App\Services\Security\LogSanitizer::sanitizeContext([
                     'format_id' => $formatId,
                     'url' => $url,
                     'expected_tier' => $formatId,
                     'actual_dimensions' => "{$actualWidth}x{$actualHeight}",
-                ]);
+                ]));
                 throw new MediaProcessingException("Resolution quality validation failed: requested {$formatId}, but obtained {$actualWidth}x{$actualHeight}. Download aborted to protect quality integrity.");
             }
         } else {
@@ -611,7 +631,7 @@ class MediaProcessor
         $fileSize = filesize($filePath);
         $processingTimeMs = (int) round((microtime(true) - $startTime) * 1000);
 
-        Log::info('Media processing format selection and verification PASS', [
+        Log::info('Media processing format selection and verification PASS', \App\Services\Security\LogSanitizer::sanitizeContext([
             'url' => $url,
             'user_selected_format' => $formatId,
             'format_selector' => !$isAudio ? $this->buildFormatSelector($formatId) : 'extract-audio mp3',
@@ -623,7 +643,7 @@ class MediaProcessor
             'has_audio' => $probe['has_audio'] ?? ($isAudio ? true : false),
             'duration' => $probe['duration'] ?? null,
             'validation_result' => 'PASS',
-        ]);
+        ]));
 
         // Generate download ticket with 60-minute lifetime
         $ticketId = Str::uuid()->toString();
@@ -737,17 +757,15 @@ class MediaProcessor
                 'message' => 'Streaming TikTok media...',
             ], true);
 
-            // Download stream chunks
-            $ch = curl_init($streamUrl);
-            $fp = fopen($rawPath, 'wb');
-            curl_setopt($ch, CURLOPT_FILE, $fp);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 90);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
-            curl_exec($ch);
-            curl_close($ch);
-            fclose($fp);
+            // Download stream chunks using SafeRedirectResolver with DNS pinning and redirect verification
+            try {
+                $this->safeRedirectResolver->downloadStreamToFile($streamUrl, $rawPath);
+            } catch (\Throwable $e) {
+                Log::warning('Direct TikTok stream download failure', \App\Services\Security\LogSanitizer::sanitizeContext([
+                    'error' => $e->getMessage(),
+                ]));
+            }
+
 
             clearstatcache(true, $rawPath);
 
@@ -1096,7 +1114,7 @@ class MediaProcessor
             });
         } catch (\Throwable $e) {
             @unlink($outputPath);
-            Log::error('FFmpeg normalization execution error', ['error' => $e->getMessage()]);
+            Log::error('FFmpeg normalization execution error', \App\Services\Security\LogSanitizer::sanitizeContext(['error' => $e->getMessage()]));
             throw new MediaProcessingException("Failed during media normalization pass: " . $e->getMessage());
         }
 
@@ -1105,11 +1123,11 @@ class MediaProcessor
         if (!$process->isSuccessful() || !file_exists($outputPath) || filesize($outputPath) < 10000) {
             @unlink($outputPath);
             $errOutput = $process->getErrorOutput() ?: $process->getOutput();
-            Log::error('FFmpeg normalization process failed', [
+            Log::error('FFmpeg normalization process failed', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
                 'stderr' => $errOutput,
                 'cmd' => implode(' ', $ffmpegCmd),
-            ]);
+            ]));
             throw new MediaProcessingException("Media compatibility normalization failed to generate valid output.");
         }
 
@@ -1146,23 +1164,23 @@ class MediaProcessor
             $validOutputCodecs = ['h264', 'avc1', 'avc', 'hevc', 'h265', 'hev1', 'hvc1', 'vp9', 'vp09', 'av1', 'av01'];
             if (!in_array($finalVideoCodec, $validOutputCodecs, true)) {
                 @unlink($outputPath);
-                Log::error('Media Normalization failed — output video codec is unsupported', [
+                Log::error('Media Normalization failed — output video codec is unsupported', \App\Services\Security\LogSanitizer::sanitizeContext([
                     'actual' => $finalVideoCodec,
-                ]);
+                ]));
                 throw new MediaProcessingException("Video normalization failed to produce compatible MP4 output ({$finalVideoCodec}).");
             }
 
             // Verify audio track was preserved if source contained audio
             if ($hasAudio && (!$finalHasAudio || $finalAudioCodec === 'none')) {
                 @unlink($outputPath);
-                Log::error('Media Normalization failed — audio track lost during normalization', [
+                Log::error('Media Normalization failed — audio track lost during normalization', \App\Services\Security\LogSanitizer::sanitizeContext([
                     'source_audio' => $sourceAudioCodec,
                     'post_has_audio' => $finalHasAudio,
-                ]);
+                ]));
                 throw new MediaProcessingException("The downloaded video audio track was lost during processing. Download aborted to protect media integrity.");
             }
 
-            Log::info('Media Normalization Successful', [
+            Log::info('Media Normalization Successful', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'platform' => $platformSlug,
                 'source_codec' => $sourceVideoCodec,
                 'output_codec' => $finalVideoCodec,
@@ -1173,7 +1191,7 @@ class MediaProcessor
                 'resolution' => "{$finalWidth}x{$finalHeight}",
                 'fps' => $postProbe['fps'] ?? $sourceFps,
                 'duration' => $postProbe['duration'] ?? $duration,
-            ]);
+            ]));
         }
 
         // Clean up input file if it was different from output path
@@ -1288,7 +1306,7 @@ class MediaProcessor
                 'ip_hash' => hash('sha256', $clientIp),
             ]);
         } catch (\Throwable $e) {
-            Log::warning('Failed to record download log', ['error' => $e->getMessage()]);
+            Log::warning('Failed to record download log', \App\Services\Security\LogSanitizer::sanitizeContext(['error' => $e->getMessage()]));
         }
     }
 
@@ -1354,7 +1372,7 @@ class MediaProcessor
                 return $result;
             }
         } catch (\Throwable $e) {
-            Log::warning('FFprobe media stream inspection failed', ['file' => $filePath, 'error' => $e->getMessage()]);
+            Log::warning('FFprobe media stream inspection failed', \App\Services\Security\LogSanitizer::sanitizeContext(['file' => $filePath, 'error' => $e->getMessage()]));
         }
 
         return [];

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\Media\MediaProcessor;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -13,22 +14,18 @@ class DownloadController extends Controller
     ) {}
 
     /**
-     * Directly process and stream media file to user's browser in one step.
+     * Deprecated synchronous direct download endpoint.
+     * Fails closed with 410 Gone to enforce asynchronous capability-based downloads.
      */
-    public function direct(Request $request): BinaryFileResponse
+    public function direct(Request $request): JsonResponse
     {
-        @set_time_limit(0);
-        @ini_set('memory_limit', '512M');
-        $request->validate([
-            'url' => ['required', 'string', 'url'],
-            'format_id' => ['required', 'string', 'max:50'],
-        ]);
-
-        $url = $request->query('url');
-        $formatId = $request->query('format_id', 'res_1080');
-
-        $result = app(\App\Services\Media\MediaService::class)->prepareDownload($url, $formatId);
-        return $this->mediaProcessor->streamFile($result['ticket_id'], $request->ip());
+        return response()->json([
+            'success' => false,
+            'error' => [
+                'code' => 'ENDPOINT_DEPRECATED',
+                'message' => 'Direct synchronous media streaming is deprecated and disabled. Please use standard media analysis and asynchronous download preparation.',
+            ],
+        ], 410);
     }
 
     /**

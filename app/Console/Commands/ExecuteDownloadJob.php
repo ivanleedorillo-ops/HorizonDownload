@@ -31,11 +31,11 @@ class ExecuteDownloadJob extends Command
         $formatId = $this->argument('formatId');
         $progressKey = $this->argument('progressKey');
 
-        Log::info('ExecuteDownloadJob started', [
+        Log::info('ExecuteDownloadJob started', \App\Services\Security\LogSanitizer::sanitizeContext([
             'url' => $url,
             'format_id' => $formatId,
             'progress_key' => $progressKey,
-        ]);
+        ]));
 
         try {
             $result = $mediaService->prepareDownload($url, $formatId, $progressKey);
@@ -52,18 +52,19 @@ class ExecuteDownloadJob extends Command
                 'filesize' => $result['filesize'],
             ], 600);
 
-            Log::info('ExecuteDownloadJob completed successfully', [
+            Log::info('ExecuteDownloadJob completed successfully', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'progress_key' => $progressKey,
-                'ticket_id' => $result['ticket_id'],
-            ]);
+                'filesize' => $result['filesize'],
+            ]));
 
             return Command::SUCCESS;
 
         } catch (\Throwable $e) {
-            Log::error('ExecuteDownloadJob failed', [
+            Log::error('ExecuteDownloadJob failed', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'progress_key' => $progressKey,
                 'error' => $e->getMessage(),
-            ]);
+            ]));
+
 
             Cache::put("download_progress_{$progressKey}", [
                 'percent' => 0,

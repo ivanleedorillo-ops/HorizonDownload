@@ -34,10 +34,13 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Metadata Cache TTL (in seconds)
+    | Metadata Cache & Analysis Session TTL
     |--------------------------------------------------------------------------
     */
     'cache_ttl_seconds' => (int) env('MEDIA_CACHE_TTL_SECONDS', 1800), // 30 minutes cache
+    'analysis_ttl_seconds' => (int) env('MEDIA_ANALYSIS_TTL_SECONDS', 1800),
+    'max_selections_per_analysis' => (int) env('MEDIA_MAX_SELECTIONS_PER_ANALYSIS', 50),
+    'max_redirect_limit' => (int) env('MEDIA_MAX_REDIRECT_LIMIT', 5),
 
     /*
     |--------------------------------------------------------------------------
@@ -55,3 +58,4 @@ return [
     */
     'allowed_extensions' => ['mp4', 'webm', 'mp3', 'm4a', 'aac', 'opus'],
 ];
+
