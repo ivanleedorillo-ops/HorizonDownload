@@ -2,9 +2,15 @@
 
 namespace App\Services\Media;
 
+use App\Contracts\PreparationProgressReporter;
+use App\Exceptions\LeaseLostException;
+use App\Exceptions\MediaDeadlineExceededException;
 use App\Exceptions\MediaProcessingException;
+use App\Exceptions\PreparationCancelledException;
+
 use App\Models\DownloadLog;
-use App\Models\Platform;
+use App\Services\Security\LogSanitizer;
+use App\Services\Security\SafeRedirectResolver;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
@@ -14,10 +20,23 @@ use Symfony\Component\Process\Process;
 
 class MediaProcessor
 {
+    public float $heartbeatIntervalSeconds = 2.0;
+    public float $deadlineHeadroomSeconds = 10.0;
+
     public function __construct(
-        protected ?\App\Services\Security\SafeRedirectResolver $safeRedirectResolver = null
+
+        protected ?SafeRedirectResolver $safeRedirectResolver = null
     ) {
-        $this->safeRedirectResolver = $safeRedirectResolver ?? app(\App\Services\Security\SafeRedirectResolver::class);
+        $this->safeRedirectResolver = $safeRedirectResolver ?? app(SafeRedirectResolver::class);
+    }
+
+
+    /**
+     * Resolve or instantiate a PreparationProgressReporter.
+     */
+    protected function resolveReporter(?PreparationProgressReporter $reporter): PreparationProgressReporter
+    {
+        return $reporter ?? new NullPreparationProgressReporter();
     }
 
     /**
@@ -43,37 +62,6 @@ class MediaProcessor
             File::makeDirectory($tempPath, 0755, true);
         }
         return $tempPath;
-    }
-
-    /**
-     * Update task progress directly in the unified download_task cache.
-     */
-    public function updateTaskProgress(?string $taskId, array $fields, bool $force = false): void
-    {
-        if (!$taskId) {
-            return;
-        }
-
-        static $lastUpdate = [];
-        $now = microtime(true);
-        $last = $lastUpdate[$taskId] ?? 0;
-
-        // Throttle updates to at most once per 200ms unless forced or stage changed
-        if (!$force && ($now - $last) < 0.20) {
-            return;
-        }
-        $lastUpdate[$taskId] = $now;
-
-        $task = Cache::get("download_task:{$taskId}") ?? [];
-
-        foreach ($fields as $k => $v) {
-            $task[$k] = $v;
-        }
-
-        $task['last_heartbeat'] = now()->timestamp;
-
-        Cache::put("download_task:{$taskId}", $task, config('media.task_timeout_seconds', 900));
-        Cache::put("download_progress_{$taskId}", $task, 300);
     }
 
     /**
@@ -119,19 +107,27 @@ class MediaProcessor
 
     /**
      * Download or extract a format safely into a temporary local file.
+     * Returns the prepared artifact metadata without publishing a public download ticket.
      *
-     * @throws MediaProcessingException
+     * @throws MediaProcessingException|PreparationCancelledException|LeaseLostException
      */
-    public function processDownload(string $url, string $formatId, string $platformSlug, ?string $progressKey = null): array
-    {
+    public function processDownload(
+        string $url,
+        string $formatId,
+        string $platformSlug,
+        ?PreparationProgressReporter $reporter = null
+    ): array {
         @set_time_limit(0);
         @ini_set('memory_limit', '512M');
 
+        $activeReporter = $this->resolveReporter($reporter);
         $this->ensureTempDirectory();
         $startTime = microtime(true);
+        $overallTimeoutSeconds = (int) config('media.process_timeout_seconds', 1200);
+        $overallDeadline = $startTime + $overallTimeoutSeconds;
         $randomHash = Str::random(24);
 
-        $this->updateTaskProgress($progressKey, [
+        $activeReporter->report([
             'status' => 'processing',
             'stage' => 'initializing',
             'percent' => 5,
@@ -142,20 +138,30 @@ class MediaProcessor
 
         if ($platformSlug === 'tiktok') {
             try {
-                return $this->processTikTokDownload($url, $formatId, $progressKey, $startTime, $randomHash);
+                return $this->processTikTokDownload($url, $formatId, $activeReporter, $startTime, $overallDeadline, $randomHash);
             } catch (\Throwable $e) {
-                Log::warning('TikTok direct stream fallback triggered', \App\Services\Security\LogSanitizer::sanitizeContext([
+                if ($e instanceof PreparationCancelledException || $e instanceof LeaseLostException || $e instanceof MediaProcessingException) {
+                    throw $e;
+                }
+                Log::warning('TikTok direct stream fallback triggered', LogSanitizer::sanitizeContext([
                     'error' => $e->getMessage(),
                 ]));
             }
+
         }
 
-
-        return $this->processGenericDownload($url, $formatId, $platformSlug, $progressKey, $startTime, $randomHash);
+        return $this->processGenericDownload($url, $formatId, $platformSlug, $activeReporter, $startTime, $overallDeadline, $randomHash);
     }
 
-    protected function processGenericDownload(string $url, string $formatId, string $platformSlug, ?string $progressKey, float $startTime, string $randomHash): array
-    {
+    protected function processGenericDownload(
+        string $url,
+        string $formatId,
+        string $platformSlug,
+        PreparationProgressReporter $reporter,
+        float $startTime,
+        float $overallDeadline,
+        string $randomHash
+    ): array {
         @set_time_limit(0);
         $tempDir = rtrim(str_replace('\\', '/', $this->ensureTempDirectory()), '/');
         
@@ -165,8 +171,14 @@ class MediaProcessor
         $ffmpegBinary = config('media.ffmpeg_binary');
 
         $isAudio = ($formatId === 'audio_mp3');
-        $timeoutSeconds = 1200; // 20 minutes max for massive 4K files
         $outputTemplate = $tempDir . "/hzd_{$randomHash}.%(ext)s";
+
+        // Check overall deadline headroom before launching primary subprocess
+        if (($overallDeadline - microtime(true)) < $this->deadlineHeadroomSeconds) {
+            throw new MediaDeadlineExceededException("Overall media processing deadline exceeded.");
+        }
+
+
 
         $cmd = [$python, '-m', 'yt_dlp'];
 
@@ -189,6 +201,7 @@ class MediaProcessor
             '--socket-timeout', '30',
             '--retries', '3',
             '--fragment-retries', '3',
+            '--concurrent-fragments', '4',
         ];
 
         if ($platformSlug === 'youtube' || str_contains(strtolower($url), 'youtube.com') || str_contains(strtolower($url), 'youtu.be')) {
@@ -201,21 +214,21 @@ class MediaProcessor
             ]);
         }
 
+        $cmd = array_merge($cmd, $commonArgs);
+
         if ($isAudio) {
-            $cmd = array_merge($cmd, $commonArgs, [
+            $cmd = array_merge($cmd, [
                 '--extract-audio',
                 '--audio-format', 'mp3',
                 '--audio-quality', '0',
-                '--postprocessor-args', 'ExtractAudio:-c:a libmp3lame -b:a 320k -id3v2_version 3',
                 '--output', $outputTemplate,
                 '--',
                 $url
             ]);
         } else {
             $formatSelector = $this->buildFormatSelector($formatId);
-
-            $cmd = array_merge($cmd, $commonArgs, [
-                '--format', $formatSelector,
+            $cmd = array_merge($cmd, [
+                '-f', $formatSelector,
                 '--merge-output-format', 'mp4',
                 '--output', $outputTemplate,
                 '--',
@@ -230,11 +243,10 @@ class MediaProcessor
             $env['PYTHONPATH'] = $pythonPath;
         }
 
-        // Run strictly within the temporary directory to isolate segment/part files
         $process = new Process($cmd, $tempDir, $env);
-        $process->setTimeout($timeoutSeconds);
+        $process->setTimeout(null); // Managed by our active supervision loop
 
-        $this->updateTaskProgress($progressKey, [
+        $reporter->report([
             'status' => 'processing',
             'stage' => $isAudio ? 'downloading_audio' : 'downloading_video',
             'percent' => 5,
@@ -247,171 +259,26 @@ class MediaProcessor
         $videoProgress = 0.0;
         $audioProgress = 0.0;
 
-        try {
-            $process->run(function ($type, $buffer) use ($progressKey, $isAudio, &$activeStream, &$videoProgress, &$audioProgress) {
-                if (!$progressKey || !is_string($buffer)) {
-                    return;
-                }
+        $this->runSupervisedProcess(
+            $process,
+            $reporter,
+            $overallDeadline,
+            $tempDir,
+            $randomHash,
+            function (string $buffer) use ($reporter, $isAudio, &$activeStream, &$videoProgress, &$audioProgress) {
+                $this->parseYtDlpOutput(
+                    $buffer,
+                    $reporter,
+                    $isAudio,
+                    $activeStream,
+                    $videoProgress,
+                    $audioProgress
+                );
+            }
+        );
 
-                $lines = preg_split('/[\r\n]+/', $buffer);
-
-                foreach ($lines as $line) {
-                    $line = trim($line);
-                    if ($line === '') {
-                        continue;
-                    }
-
-                    // Check for Merger / Muxing stage
-                    if (str_contains($line, '[Merger]') || str_contains($line, 'Merging formats')) {
-                        $this->updateTaskProgress($progressKey, [
-                            'status' => 'processing',
-                            'stage' => 'merging',
-                            'percent' => 86,
-                            'message' => 'Merging high-definition video and audio streams (FFmpeg)...',
-                            'speed_human' => null,
-                            'eta_human' => null,
-                        ], true);
-                        continue;
-                    }
-
-                    // Check for Audio Extraction / Transcoding stage
-                    if (str_contains($line, '[ExtractAudio]') || (str_contains($line, 'Destination:') && str_ends_with($line, '.mp3'))) {
-                        $this->updateTaskProgress($progressKey, [
-                            'status' => 'processing',
-                            'stage' => 'transcoding',
-                            'percent' => 88,
-                            'message' => 'Transcoding pristine MP3 audio track...',
-                            'speed_human' => null,
-                            'eta_human' => null,
-                        ], true);
-                        continue;
-                    }
-
-                    // Parse structured [HZD_PROG] template line
-                    if (str_contains($line, '[HZD_PROG]')) {
-                        $payload = substr($line, strpos($line, '[HZD_PROG]') + 10);
-                        $parts = explode('|', $payload);
-                        if (count($parts) >= 7) {
-                            $pStatus = trim($parts[0]);
-                            $pPercentStr = trim(str_replace('%', '', $parts[1]));
-                            $pDownloaded = is_numeric($parts[2]) ? (float) $parts[2] : null;
-                            $pTotal = is_numeric($parts[3]) ? (float) $parts[3] : (is_numeric($parts[4]) ? (float) $parts[4] : null);
-                            $pSpeed = is_numeric($parts[5]) ? (float) $parts[5] : null;
-                            $pEta = is_numeric($parts[6]) ? (int) $parts[6] : null;
-                            $pVcodec = isset($parts[7]) ? trim($parts[7]) : '';
-                            $pAcodec = isset($parts[8]) ? trim($parts[8]) : '';
-                            $pFilename = $parts[9] ?? ($parts[7] ?? '');
-
-                            // Unambiguously identify if stream is video or audio
-                            if (!$isAudio) {
-                                if ($pVcodec === 'none' && $pAcodec !== 'none' && $pAcodec !== '') {
-                                    $activeStream = 'audio';
-                                } elseif ($pVcodec !== 'none' && $pVcodec !== '') {
-                                    $activeStream = 'video';
-                                } elseif (str_contains($pFilename, '.f140.') || str_contains($pFilename, '.f251.') || str_contains($pFilename, '.fba.') || str_contains(strtolower($pFilename), 'audio')) {
-                                    $activeStream = 'audio';
-                                }
-                            } else {
-                                $activeStream = 'audio';
-                            }
-
-                            $streamPct = is_numeric($pPercentStr) ? (float) $pPercentStr : 0.0;
-
-                            if ($activeStream === 'video') {
-                                $videoProgress = max($videoProgress, $streamPct);
-                                // Video stage: 5% to 75%
-                                $overallPct = min(75, max(5, (int) round(5 + ($videoProgress * 0.70))));
-                                $stage = 'downloading_video';
-                                $message = 'Downloading video stream (' . round($streamPct) . '%)...';
-                            } else {
-                                $audioProgress = max($audioProgress, $streamPct);
-                                if ($isAudio) {
-                                    // Audio-only: 5% to 80%
-                                    $overallPct = min(80, max(5, (int) round(5 + ($audioProgress * 0.75))));
-                                    $stage = 'downloading_audio';
-                                    $message = 'Downloading audio track (' . round($streamPct) . '%)...';
-                                } else {
-                                    // Video + Audio: 75% to 85%
-                                    $overallPct = min(85, max(75, (int) round(75 + ($audioProgress * 0.10))));
-                                    $stage = 'downloading_audio';
-                                    $message = 'Downloading audio track (' . round($streamPct) . '%)...';
-                                }
-                            }
-
-                            $this->updateTaskProgress($progressKey, [
-                                'status' => 'processing',
-                                'stage' => $stage,
-                                'percent' => $overallPct,
-                                'message' => $message,
-                                'downloaded_bytes' => $pDownloaded ? (int) $pDownloaded : null,
-                                'total_bytes' => $pTotal ? (int) $pTotal : null,
-                                'downloaded_human' => $pDownloaded ? self::formatBytes($pDownloaded) : null,
-                                'total_human' => $pTotal ? self::formatBytes($pTotal) : null,
-                                'speed' => $pSpeed ? (int) $pSpeed : null,
-                                'speed_human' => $pSpeed ? self::formatSpeed($pSpeed) : null,
-                                'eta' => $pEta && $pEta > 0 ? $pEta : null,
-                                'eta_human' => $pEta && $pEta > 0 ? self::formatEta($pEta) : null,
-                                'stream' => $activeStream,
-                            ]);
-                            continue;
-                        }
-                    }
-
-                    // Fallback: standard yt-dlp [download] XX.X% line regex parsing
-                    if (preg_match('/\[download\]\s+([\d\.]+)%\s+of\s+(?:~?\s*([\d\.]+\s*[KMGT]?i?B))?(?:\s+at\s+([\d\.]+\s*[KMGT]?i?B\/s))?(?:\s+ETA\s+([\d:]+))?/i', $line, $matches)) {
-                        $rawPct = (float) ($matches[1] ?? 0);
-                        $totalStr = $matches[2] ?? null;
-                        $speedStr = $matches[3] ?? null;
-                        $etaStr = $matches[4] ?? null;
-
-                        if ($activeStream === 'video') {
-                            $videoProgress = max($videoProgress, $rawPct);
-                            $overallPct = min(75, max(5, (int) round(5 + ($videoProgress * 0.70))));
-                            $stage = 'downloading_video';
-                            $message = "Downloading video stream (" . round($rawPct) . "%)...";
-                        } else {
-                            $audioProgress = max($audioProgress, $rawPct);
-                            $overallPct = $isAudio 
-                                ? min(80, max(5, (int) round(5 + ($audioProgress * 0.75))))
-                                : min(85, max(75, (int) round(75 + ($audioProgress * 0.10))));
-                            $stage = 'downloading_audio';
-                            $message = "Downloading audio track (" . round($rawPct) . "%)...";
-                        }
-
-                        $this->updateTaskProgress($progressKey, [
-                            'status' => 'processing',
-                            'stage' => $stage,
-                            'percent' => $overallPct,
-                            'message' => $message,
-                            'total_human' => $totalStr ? trim($totalStr) : null,
-                            'speed_human' => $speedStr ? trim($speedStr) : null,
-                            'eta_human' => $etaStr ? "ETA " . trim($etaStr) : null,
-                            'stream' => $activeStream,
-                        ]);
-                    }
-                }
-            });
-        } catch (\Throwable $e) {
-            $this->cleanTemporaryFiles($tempDir, $randomHash);
-            $this->updateTaskProgress($progressKey, [
-                'status' => 'failed',
-                'stage' => 'error',
-                'percent' => 0,
-                'message' => 'Media processing timed out or encountered an execution failure.',
-                'error' => 'Media processing timed out or encountered an execution failure.',
-            ], true);
-            Log::error('Media download process execution failed', \App\Services\Security\LogSanitizer::sanitizeContext([
-                'error' => $e->getMessage(),
-                'url' => $url,
-                'formatId' => $formatId,
-            ]));
-            throw new MediaProcessingException('Download processing failed to complete in the allotted time.');
-        }
-
-        // Clear Windows filesystem cache for fresh stat lookups
         clearstatcache();
 
-        // Find the generated final file
         $expectedExt = $isAudio ? 'mp3' : 'mp4';
         $finalFile = $tempDir . "/hzd_{$randomHash}.{$expectedExt}";
 
@@ -434,11 +301,17 @@ class MediaProcessor
             throw new MediaProcessingException("The requested resolution format ({$formatId}) is not available for this media.");
         }
 
-        // If primary attempt failed or produced an incomplete file, attempt targeted retry
+        // Retry if primary failed or produced an empty file (and overall deadline allows)
         if (!$process->isSuccessful() || !file_exists($finalFile) || filesize($finalFile) < 10000) {
             $this->cleanTemporaryFiles($tempDir, $randomHash);
 
-            Log::warning('Primary yt-dlp download incomplete or failed; attempting alternate client retry', \App\Services\Security\LogSanitizer::sanitizeContext([
+            if (($overallDeadline - microtime(true)) < $this->deadlineHeadroomSeconds) {
+                throw new MediaDeadlineExceededException("Overall media processing deadline exceeded before fallback retry.");
+            }
+
+
+
+            Log::warning('Primary yt-dlp download incomplete or failed; attempting alternate client retry', LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
                 'stderr' => $process->getErrorOutput(),
                 'url' => $url,
@@ -478,27 +351,34 @@ class MediaProcessor
                     '--extract-audio',
                     '--audio-format', 'mp3',
                     '--audio-quality', '0',
-                    '--postprocessor-args', 'ExtractAudio:-c:a libmp3lame -b:a 320k -id3v2_version 3',
-                    '--output', $outputTemplate,
-                    '--',
-                    $url
+                    '--output', $tempDir . "/hzd_{$randomHash}.%(ext)s",
+                    '--', $url
                 ]);
             } else {
+                $fallbackFormatSelector = $this->buildFallbackFormatSelector($formatId);
                 $fallbackCmd = array_merge($fallbackCmd, [
-                    '--format', $this->buildFormatSelector($formatId),
+                    '-f', $fallbackFormatSelector,
                     '--merge-output-format', 'mp4',
-                    '--output', $outputTemplate,
-                    '--',
-                    $url
+                    '--output', $tempDir . "/hzd_{$randomHash}.%(ext)s",
+                    '--', $url
                 ]);
             }
 
             $fallbackProc = new Process($fallbackCmd, $tempDir, $env);
-            $fallbackProc->setTimeout($timeoutSeconds);
-            $fallbackProc->run();
+            $fallbackProc->setTimeout(null);
+
+            $this->runSupervisedProcess(
+                $fallbackProc,
+                $reporter,
+                $overallDeadline,
+                $tempDir,
+                $randomHash,
+                function () {}
+            );
 
             clearstatcache();
 
+            $finalFile = $tempDir . "/hzd_{$randomHash}.{$expectedExt}";
             if (!file_exists($finalFile)) {
                 $allCandidates = glob($tempDir . "/hzd_{$randomHash}.*");
                 foreach ($allCandidates as $candidate) {
@@ -509,25 +389,23 @@ class MediaProcessor
                     }
                 }
             }
-        }
 
-        clearstatcache(true, $finalFile);
+            clearstatcache(true, $finalFile);
+        }
 
         if (!file_exists($finalFile) || filesize($finalFile) < 10000) {
             $this->cleanTemporaryFiles($tempDir, $randomHash);
-            $err = $process->getErrorOutput() ?: ($fallbackProc ?? null)?->getErrorOutput();
 
-            $this->updateTaskProgress($progressKey, [
+            $reporter->report([
                 'status' => 'failed',
                 'stage' => 'error',
                 'percent' => 0,
                 'message' => "The requested resolution format ({$formatId}) is not available on this media or could not be downloaded.",
-                'error' => "The requested resolution format ({$formatId}) is not available on this media.",
             ], true);
 
-            Log::error('Requested media stream was not found or could not be downloaded', \App\Services\Security\LogSanitizer::sanitizeContext([
+            Log::error('Requested media stream was not found or could not be downloaded', LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
-                'stderr' => $err,
+                'stderr' => $process->getErrorOutput(),
                 'format' => $formatId,
                 'url' => $url,
             ]));
@@ -535,7 +413,6 @@ class MediaProcessor
             throw new MediaProcessingException("The requested resolution format ({$formatId}) is not available for this media.");
         }
 
-        // Clean up any remaining .part or segment files for this hash
         foreach (glob($tempDir . "/hzd_{$randomHash}*.part") as $partFile) {
             @unlink($partFile);
         }
@@ -543,28 +420,27 @@ class MediaProcessor
             @unlink($tempFile);
         }
 
-        // Universal Media Codec Normalization Layer: Intelligently ensures H.264 + AAC MP4 with faststart
+        // Universal Media Codec Normalization Layer
         $filePath = $this->normalizeMediaCompatibility(
             $finalFile,
-            $progressKey,
+            $reporter,
             $isAudio,
             $tempDir,
             $randomHash,
             $platformSlug,
-            $formatId
+            $formatId,
+            $overallDeadline
         );
         $actualExtension = pathinfo($filePath, PATHINFO_EXTENSION);
 
         clearstatcache(true, $filePath);
 
-        // Final FFprobe Validation before creating the download ticket
-        $this->updateTaskProgress($progressKey, [
+        // Strict Post-Audit Validation
+        $reporter->report([
             'status' => 'processing',
             'stage' => 'validating',
             'percent' => 97,
             'message' => 'Validating media stream dimensions and audio tracks...',
-            'speed_human' => null,
-            'eta_human' => null,
         ], true);
 
         $probe = $this->probeMediaStream($filePath);
@@ -575,10 +451,9 @@ class MediaProcessor
                 throw new MediaProcessingException("Downloaded video failed stream integrity validation.");
             }
 
-            // Mandatory Audio Track Verification for Video Downloads
             if (empty($probe['has_audio'])) {
                 @unlink($filePath);
-                Log::error('Video download audio verification FAIL — audio track missing', \App\Services\Security\LogSanitizer::sanitizeContext([
+                Log::error('Video download audio verification FAIL — audio track missing', LogSanitizer::sanitizeContext([
                     'format_id' => $formatId,
                     'url' => $url,
                     'file' => $filePath,
@@ -586,18 +461,12 @@ class MediaProcessor
                 throw new MediaProcessingException("The downloaded video does not contain an audio track. Download aborted to protect media integrity.");
             }
 
-            // Strict Resolution Tier Quality Validation
             $actualWidth = (int) $probe['width'];
             $actualHeight = (int) $probe['height'];
             $shortDim = min($actualWidth, $actualHeight);
             $longDim = max($actualWidth, $actualHeight);
 
             $tierPassed = match ($formatId) {
-                // longDim = max(width, height) — works for both landscape AND portrait.
-                // For landscape 1920×1080: longDim=1920, shortDim=1080.
-                // For portrait 1080×1920: longDim=1920, shortDim=1080.   (same result — correct)
-                // For portrait  608×1080: longDim=1080, shortDim=608.    (longDim >= 900 → PASS — fixed)
-                // For portrait  720×1280: longDim=1280, shortDim=720.    (longDim >= 900 → PASS — fixed)
                 'res_2160', 'res_4k'              => ($longDim >= 2000 || $shortDim >= 1800),
                 'res_1440', 'res_2k'              => ($longDim >= 1300 || $shortDim >= 1100),
                 'res_1080', 'tiktok_hd', 'fb_hd' => ($longDim >= 900  || $shortDim >= 700),
@@ -611,7 +480,7 @@ class MediaProcessor
 
             if (!$tierPassed) {
                 @unlink($filePath);
-                Log::error('Resolution quality validation FAIL', \App\Services\Security\LogSanitizer::sanitizeContext([
+                Log::error('Resolution quality validation FAIL', LogSanitizer::sanitizeContext([
                     'format_id' => $formatId,
                     'url' => $url,
                     'expected_tier' => $formatId,
@@ -620,7 +489,6 @@ class MediaProcessor
                 throw new MediaProcessingException("Resolution quality validation failed: requested {$formatId}, but obtained {$actualWidth}x{$actualHeight}. Download aborted to protect quality integrity.");
             }
         } else {
-            // Validate MP3 Audio Stream
             if (empty($probe['has_audio']) && ($probe['audio_codec'] ?? '') === 'unknown') {
                 @unlink($filePath);
                 throw new MediaProcessingException("Downloaded audio failed stream integrity validation.");
@@ -630,81 +498,256 @@ class MediaProcessor
         clearstatcache(true, $filePath);
         $fileSize = filesize($filePath);
         $processingTimeMs = (int) round((microtime(true) - $startTime) * 1000);
+        $filename = "horizon_{$platformSlug}_" . time() . ".{$actualExtension}";
 
-        Log::info('Media processing format selection and verification PASS', \App\Services\Security\LogSanitizer::sanitizeContext([
+        Log::info('Media processing format selection and verification PASS', LogSanitizer::sanitizeContext([
             'url' => $url,
             'user_selected_format' => $formatId,
-            'format_selector' => !$isAudio ? $this->buildFormatSelector($formatId) : 'extract-audio mp3',
             'final_file_path' => $filePath,
             'file_size' => $fileSize,
-            'probed_resolution' => !$isAudio ? "{$probe['width']}x{$probe['height']}" : 'audio',
-            'video_codec' => $probe['codec'] ?? null,
-            'audio_codec' => $probe['audio_codec'] ?? ($isAudio ? 'mp3' : null),
-            'has_audio' => $probe['has_audio'] ?? ($isAudio ? true : false),
-            'duration' => $probe['duration'] ?? null,
             'validation_result' => 'PASS',
         ]));
 
-        // Generate download ticket with 60-minute lifetime
-        $ticketId = Str::uuid()->toString();
-        $ticketData = [
-            'file_path' => $filePath,
-            'filename' => "horizon_{$platformSlug}_" . time() . ".{$actualExtension}",
-            'mime' => $isAudio ? 'audio/mpeg' : 'video/mp4',
-            'file_size' => $fileSize,
-            'created_at' => now()->timestamp,
-        ];
-
-        Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes((int) config('media.temp_file_lifetime_minutes', 60)));
-
-        $this->updateTaskProgress($progressKey, [
-            'status' => 'completed',
-            'stage' => 'ready',
-            'percent' => 100,
-            'message' => 'Media ready! Starting your download...',
-            'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
-            'filename' => $ticketData['filename'],
-            'filesize' => $fileSize,
-            'ticket_id' => $ticketId,
-            'downloaded_bytes' => $fileSize,
-            'total_bytes' => $fileSize,
-            'downloaded_human' => self::formatBytes($fileSize),
-            'total_human' => self::formatBytes($fileSize),
-            'speed_human' => null,
-            'eta_human' => null,
-        ], true);
-
+        // Return unpublished prepared artifact for atomic coordination by the queue job
         return [
-            'ticket_id' => $ticketId,
-            'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
-            'filename' => $ticketData['filename'],
+            'file_path' => $filePath,
+            'filename' => $filename,
             'filesize' => $fileSize,
+            'mime' => $isAudio ? 'audio/mpeg' : 'video/mp4',
             'processing_time_ms' => $processingTimeMs,
         ];
     }
 
     /**
+     * Active subprocess supervisor running periodic heartbeat renewals and timeout assertions
+     * independently of child process standard output.
+     */
+    public function runSupervisedProcess(
+        Process $process,
+        PreparationProgressReporter $reporter,
+        float $overallDeadline,
+        string $tempDir,
+        string $randomHash,
+        callable $outputHandler
+    ): void {
+        $process->start();
+        $reporter->registerProcess($process);
+
+        $lastHeartbeat = microtime(true);
+
+        try {
+            while ($process->isRunning()) {
+                $now = microtime(true);
+
+                // 1. Overall deadline assertion
+                if ($now >= $overallDeadline) {
+                    $process->stop(3);
+                    $this->cleanTemporaryFiles($tempDir, $randomHash);
+                    throw new MediaProcessingException("Processing exceeded overall deadline limit.");
+                }
+
+                // 2. Cancellation and independent lease heartbeat assertion
+                if (($now - $lastHeartbeat) >= $this->heartbeatIntervalSeconds) {
+                    $reporter->checkCancellation();
+                    $renewed = $reporter->renewLease();
+                    if (!$renewed) {
+                        $process->stop(3);
+                        $this->cleanTemporaryFiles($tempDir, $randomHash);
+                        throw new LeaseLostException();
+                    }
+                    $lastHeartbeat = $now;
+                }
+
+                // 3. Collect incremental output
+                $out = $process->getIncrementalOutput();
+                $err = $process->getIncrementalErrorOutput();
+                $chunk = $out . $err;
+
+                if ($chunk !== '') {
+                    $outputHandler($chunk);
+                }
+
+                usleep(25000); // 25ms polling interval
+            }
+        } catch (\Throwable $e) {
+            $this->cleanTemporaryFiles($tempDir, $randomHash);
+            throw $e;
+        } finally {
+            $reporter->unregisterProcess($process);
+        }
+
+    }
+
+
+    /**
+     * Parse yt-dlp progress buffer.
+     */
+    protected function parseYtDlpOutput(
+        string $buffer,
+        PreparationProgressReporter $reporter,
+        bool $isAudio,
+        string &$activeStream,
+        float &$videoProgress,
+        float &$audioProgress
+    ): void {
+        $lines = preg_split('/[\r\n]+/', $buffer);
+
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line === '') {
+                continue;
+            }
+
+            if (str_contains($line, '[Merger]') || str_contains($line, 'Merging formats')) {
+                $reporter->report([
+                    'status' => 'processing',
+                    'stage' => 'merging',
+                    'percent' => 86,
+                    'message' => 'Merging high-definition video and audio streams (FFmpeg)...',
+                    'speed_human' => null,
+                    'eta_human' => null,
+                ], true);
+                continue;
+            }
+
+            if (str_contains($line, '[ExtractAudio]') || (str_contains($line, 'Destination:') && str_ends_with($line, '.mp3'))) {
+                $reporter->report([
+                    'status' => 'processing',
+                    'stage' => 'transcoding',
+                    'percent' => 88,
+                    'message' => 'Transcoding pristine MP3 audio track...',
+                    'speed_human' => null,
+                    'eta_human' => null,
+                ], true);
+                continue;
+            }
+
+            if (str_contains($line, '[HZD_PROG]')) {
+                $payload = substr($line, strpos($line, '[HZD_PROG]') + 10);
+                $parts = explode('|', $payload);
+                if (count($parts) >= 7) {
+                    $pPercentStr = trim(str_replace('%', '', $parts[1]));
+                    $pDownloaded = is_numeric($parts[2]) ? (float) $parts[2] : null;
+                    $pTotal = is_numeric($parts[3]) ? (float) $parts[3] : (is_numeric($parts[4]) ? (float) $parts[4] : null);
+                    $pSpeed = is_numeric($parts[5]) ? (float) $parts[5] : null;
+                    $pEta = is_numeric($parts[6]) ? (int) $parts[6] : null;
+                    $pVcodec = isset($parts[7]) ? trim($parts[7]) : '';
+                    $pAcodec = isset($parts[8]) ? trim($parts[8]) : '';
+                    $pFilename = $parts[9] ?? ($parts[7] ?? '');
+
+                    if (!$isAudio) {
+                        if ($pVcodec === 'none' && $pAcodec !== 'none' && $pAcodec !== '') {
+                            $activeStream = 'audio';
+                        } elseif ($pVcodec !== 'none' && $pVcodec !== '') {
+                            $activeStream = 'video';
+                        } elseif (str_contains($pFilename, '.f140.') || str_contains($pFilename, '.f251.') || str_contains($pFilename, '.fba.') || str_contains(strtolower($pFilename), 'audio')) {
+                            $activeStream = 'audio';
+                        }
+                    } else {
+                        $activeStream = 'audio';
+                    }
+
+                    $streamPct = is_numeric($pPercentStr) ? (float) $pPercentStr : 0.0;
+
+                    if ($activeStream === 'video') {
+                        $videoProgress = max($videoProgress, $streamPct);
+                        $overallPct = min(75, max(5, (int) round(5 + ($videoProgress * 0.70))));
+                        $stage = 'downloading_video';
+                        $message = 'Downloading video stream (' . round($streamPct) . '%)...';
+                    } else {
+                        $audioProgress = max($audioProgress, $streamPct);
+                        if ($isAudio) {
+                            $overallPct = min(80, max(5, (int) round(5 + ($audioProgress * 0.75))));
+                            $stage = 'downloading_audio';
+                            $message = 'Downloading audio track (' . round($streamPct) . '%)...';
+                        } else {
+                            $overallPct = min(85, max(75, (int) round(75 + ($audioProgress * 0.10))));
+                            $stage = 'downloading_audio';
+                            $message = 'Downloading audio track (' . round($streamPct) . '%)...';
+                        }
+                    }
+
+                    $reporter->report([
+                        'status' => 'processing',
+                        'stage' => $stage,
+                        'percent' => $overallPct,
+                        'message' => $message,
+                        'downloaded_bytes' => $pDownloaded ? (int) $pDownloaded : null,
+                        'total_bytes' => $pTotal ? (int) $pTotal : null,
+                        'speed_bytes_per_second' => $pSpeed ? (int) $pSpeed : null,
+                        'eta_seconds' => $pEta && $pEta > 0 ? $pEta : null,
+                    ]);
+                    continue;
+                }
+            }
+
+            if (preg_match('/\[download\]\s+([\d\.]+)%\s+of\s+(?:~?\s*([\d\.]+\s*[KMGT]?i?B))?(?:\s+at\s+([\d\.]+\s*[KMGT]?i?B\/s))?(?:\s+ETA\s+([\d:]+))?/i', $line, $matches)) {
+                $rawPct = (float) ($matches[1] ?? 0);
+
+                if ($activeStream === 'video') {
+                    $videoProgress = max($videoProgress, $rawPct);
+                    $overallPct = min(75, max(5, (int) round(5 + ($videoProgress * 0.70))));
+                    $stage = 'downloading_video';
+                    $message = "Downloading video stream (" . round($rawPct) . "%)...";
+                } else {
+                    $audioProgress = max($audioProgress, $rawPct);
+                    $overallPct = $isAudio
+                        ? min(80, max(5, (int) round(5 + ($audioProgress * 0.75))))
+                        : min(85, max(75, (int) round(75 + ($audioProgress * 0.10))));
+                    $stage = 'downloading_audio';
+                    $message = "Downloading audio track (" . round($rawPct) . "%)...";
+                }
+
+                $reporter->report([
+                    'status' => 'processing',
+                    'stage' => $stage,
+                    'percent' => $overallPct,
+                    'message' => $message,
+                ]);
+            }
+        }
+    }
+
+    /**
      * Dedicated direct stream downloader and universal transcoder for TikTok.
      */
-    protected function processTikTokDownload(string $url, string $formatId, ?string $progressKey, float $startTime, string $randomHash): array
-    {
+    protected function processTikTokDownload(
+        string $url,
+        string $formatId,
+        PreparationProgressReporter $reporter,
+        float $startTime,
+        float $overallDeadline,
+        string $randomHash
+    ): array {
         $tempDir = rtrim(str_replace('\\', '/', $this->ensureTempDirectory()), '/');
         $isAudio = ($formatId === 'audio_mp3');
-        $ffmpegBinary = config('media.ffmpeg_binary');
 
-        $this->updateTaskProgress($progressKey, [
+        // Check overall deadline headroom before metadata extraction
+        $remaining = $overallDeadline - microtime(true);
+        if ($remaining < $this->deadlineHeadroomSeconds) {
+            throw new MediaDeadlineExceededException("Overall media processing deadline exceeded before TikTok metadata extraction.");
+        }
+
+
+        $reporter->report([
             'status' => 'processing',
             'stage' => 'downloading',
             'percent' => 20,
             'message' => 'Connecting to high-speed TikTok media server...',
-            'speed_human' => null,
-            'eta_human' => null,
         ], true);
 
         $extractor = app(\App\Services\Media\Extractors\TikTokExtractor::class);
-        $metadata = $extractor->extractMetadata($url);
+        $metadata = $extractor->extractMetadata($url, $overallDeadline);
+
+        // Recheck overall deadline immediately after metadata extraction
+        $remaining = $overallDeadline - microtime(true);
+        if ($remaining < $this->deadlineHeadroomSeconds) {
+            throw new MediaDeadlineExceededException("Overall media processing deadline exceeded after TikTok metadata extraction.");
+        }
+
         
         $streamUrl = null;
+
         if ($isAudio) {
             foreach ($metadata->formats as $fmt) {
                 if ($fmt->formatId === 'audio_mp3' && !empty($fmt->directUrl)) {
@@ -713,7 +756,6 @@ class MediaProcessor
                 }
             }
         } else {
-            // 1. Search for the exact requested format
             foreach ($metadata->formats as $fmt) {
                 if ($fmt->formatId === $formatId && !empty($fmt->directUrl)) {
                     $streamUrl = $fmt->directUrl;
@@ -721,7 +763,6 @@ class MediaProcessor
                 }
             }
 
-            // 2. If an SD tier was requested (tiktok_sd, res_480, res_360, res_240), find tiktok_sd
             if (!$streamUrl && in_array($formatId, ['tiktok_sd', 'res_480', 'res_360', 'res_240'], true)) {
                 foreach ($metadata->formats as $fmt) {
                     if ($fmt->formatId === 'tiktok_sd' && !empty($fmt->directUrl)) {
@@ -731,7 +772,6 @@ class MediaProcessor
                 }
             }
 
-            // 3. Fallback to tiktok_hd
             if (!$streamUrl) {
                 foreach ($metadata->formats as $fmt) {
                     if ($fmt->formatId === 'tiktok_hd' && !empty($fmt->directUrl)) {
@@ -747,120 +787,161 @@ class MediaProcessor
         }
 
         if ($streamUrl) {
-            $rawPath = $tempDir . "/hzd_raw_{$randomHash}." . ($isAudio ? 'mp3' : 'mp4');
-            $finalPath = $tempDir . "/hzd_opt_{$randomHash}." . ($isAudio ? 'mp3' : 'mp4');
+            // Check remaining deadline headroom before direct transfer
+            $remaining = $overallDeadline - microtime(true);
+            if ($remaining < $this->deadlineHeadroomSeconds) {
+                throw new MediaDeadlineExceededException("Overall media processing deadline exceeded before TikTok direct download.");
+            }
 
-            $this->updateTaskProgress($progressKey, [
+
+            $curlTimeout = max(5, min(90, (int) floor($remaining)));
+            $rawPath = $tempDir . "/hzd_raw_{$randomHash}." . ($isAudio ? 'mp3' : 'mp4');
+
+            $reporter->report([
                 'status' => 'processing',
                 'stage' => 'downloading',
                 'percent' => 45,
                 'message' => 'Streaming TikTok media...',
             ], true);
 
-            // Download stream chunks using SafeRedirectResolver with DNS pinning and redirect verification
+            $lastHeartbeat = microtime(true);
+            $abortedDueToDeadline = false;
+
             try {
-                $this->safeRedirectResolver->downloadStreamToFile($streamUrl, $rawPath);
+                $this->safeRedirectResolver->downloadStreamToFile(
+                    $streamUrl,
+                    $rawPath,
+                    null,
+                    $curlTimeout,
+                    function (int $dlTotal, int $dlNow) use ($reporter, &$lastHeartbeat, $rawPath, $overallDeadline, &$abortedDueToDeadline) {
+                        $now = microtime(true);
+
+                        // 1. Overall deadline assertion in transfer callback
+                        if ($now >= $overallDeadline) {
+                            $abortedDueToDeadline = true;
+                            @unlink($rawPath);
+                            return true; // Abort cURL transfer immediately
+                        }
+
+                        // 2. Cancellation and independent lease heartbeat assertion
+                        if (($now - $lastHeartbeat) >= $this->heartbeatIntervalSeconds) {
+                            $reporter->checkCancellation();
+                            $renewed = $reporter->renewLease();
+                            if (!$renewed) {
+                                @unlink($rawPath);
+                                return true; // Abort cURL transfer immediately
+                            }
+                            $lastHeartbeat = $now;
+                        }
+
+                        if ($reporter->isCancelled()) {
+                            @unlink($rawPath);
+                            return true; // Abort cURL transfer immediately
+                        }
+
+                        if ($dlTotal > 0) {
+                            $pct = (int) round(($dlNow / $dlTotal) * 35);
+                            $reporter->report([
+                                'stage' => 'downloading',
+                                'percent' => 45 + $pct,
+                                'downloaded_bytes' => $dlNow,
+                                'total_bytes' => $dlTotal,
+                            ]);
+                        }
+                        return false;
+                    }
+                );
             } catch (\Throwable $e) {
-                Log::warning('Direct TikTok stream download failure', \App\Services\Security\LogSanitizer::sanitizeContext([
+                @unlink($rawPath);
+                if ($abortedDueToDeadline || microtime(true) >= $overallDeadline) {
+                    throw new MediaDeadlineExceededException("Overall media processing deadline exceeded during TikTok download.");
+                }
+                if ($reporter->isCancelled()) {
+                    throw new PreparationCancelledException();
+                }
+                if ($e instanceof LeaseLostException) {
+                    throw $e;
+                }
+                Log::warning('Direct TikTok stream download failure', LogSanitizer::sanitizeContext([
                     'error' => $e->getMessage(),
                 ]));
+            }
+
+            if ($abortedDueToDeadline || microtime(true) >= $overallDeadline) {
+                @unlink($rawPath);
+                throw new MediaDeadlineExceededException("Overall media processing deadline exceeded during TikTok download.");
             }
 
 
             clearstatcache(true, $rawPath);
 
             if (file_exists($rawPath) && filesize($rawPath) > 10000) {
-                // Universal Media Codec Normalization Layer: Intelligently ensures H.264 + AAC MP4 with faststart
                 $filePath = $this->normalizeMediaCompatibility(
                     $rawPath,
-                    $progressKey,
+                    $reporter,
                     $isAudio,
                     $tempDir,
                     $randomHash,
                     'tiktok',
-                    $formatId
+                    $formatId,
+                    $overallDeadline
                 );
 
                 clearstatcache(true, $filePath);
                 $fileSize = filesize($filePath);
                 $actualExtension = $isAudio ? 'mp3' : 'mp4';
-                $ticketId = Str::uuid()->toString();
-                $ticketData = [
-                    'file_path' => $filePath,
-                    'filename' => "horizon_tiktok_" . time() . ".{$actualExtension}",
-                    'mime' => $isAudio ? 'audio/mpeg' : 'video/mp4',
-                    'file_size' => $fileSize,
-                    'created_at' => now()->timestamp,
-                ];
-
-                Cache::put("download_ticket:{$ticketId}", $ticketData, now()->addMinutes((int) config('media.temp_file_lifetime_minutes', 60)));
-
-                $this->updateTaskProgress($progressKey, [
-                    'status' => 'completed',
-                    'stage' => 'ready',
-                    'percent' => 100,
-                    'message' => 'Media ready! Starting your download...',
-                    'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
-                    'filename' => $ticketData['filename'],
-                    'filesize' => $fileSize,
-                    'ticket_id' => $ticketId,
-                    'downloaded_bytes' => $fileSize,
-                    'total_bytes' => $fileSize,
-                    'downloaded_human' => self::formatBytes($fileSize),
-                    'total_human' => self::formatBytes($fileSize),
-                ], true);
+                $filename = "horizon_tiktok_" . time() . ".{$actualExtension}";
 
                 return [
-                    'ticket_id' => $ticketId,
-                    'download_url' => route('media.download.stream', ['ticket' => $ticketId], false),
-                    'filename' => $ticketData['filename'],
+                    'file_path' => $filePath,
+                    'filename' => $filename,
                     'filesize' => $fileSize,
+                    'mime' => $isAudio ? 'audio/mpeg' : 'video/mp4',
                     'processing_time_ms' => (int) round((microtime(true) - $startTime) * 1000),
                 ];
             }
         }
 
-        // Fallback to generic yt-dlp flow if direct stream could not be obtained
-        return $this->processGenericDownload($url, $formatId, 'tiktok', $progressKey, $startTime, $randomHash);
+        return $this->processGenericDownload($url, $formatId, 'tiktok', $reporter, $startTime, $overallDeadline, $randomHash);
     }
+
 
     /**
      * Platform-Agnostic Universal Media Codec Compatibility & Normalization Layer.
-     * 
-     * Ensures all downloaded videos produce universally playable H.264 + AAC MP4 containers
-     * with faststart progressive download support.
-     * 
-     * Intelligently avoids re-encoding when media is already H.264 + AAC.
-     * Transcodes HEVC/H.265, VP9, AV1, and incompatible audio streams to H.264 + AAC while
-     * strictly preserving original resolution, frame rate, aspect ratio, and audio channels.
-     *
-     * Emits real-time transcoding progress to the frontend.
      */
     public function normalizeMediaCompatibility(
         string $inputPath,
-        ?string $progressKey,
+        ?PreparationProgressReporter $reporter,
         bool $isAudio,
         string $tempDir,
         string $randomHash,
         string $platformSlug = 'media',
-        string $formatId = 'best'
+        string $formatId = 'best',
+        ?float $overallDeadline = null
     ): string {
+        $activeReporter = $this->resolveReporter($reporter);
+
+        $deadline = $overallDeadline ?? (microtime(true) + (int) config('media.process_timeout_seconds', 1200));
+        if (($deadline - microtime(true)) < $this->deadlineHeadroomSeconds) {
+            throw new MediaDeadlineExceededException("Overall media processing deadline exceeded before normalization.");
+        }
+
+
+
         clearstatcache(true, $inputPath);
         if (!file_exists($inputPath) || filesize($inputPath) < 1000) {
             throw new MediaProcessingException("Source media file was empty or could not be found.");
         }
+
+
 
         $ffmpegBinary = config('media.ffmpeg_binary');
         if (!$ffmpegBinary || !file_exists($ffmpegBinary)) {
             $ffmpegBinary = 'ffmpeg';
         }
 
-        // 1. Initial FFprobe Pre-Audit to inspect source streams
+        // FFprobe pre-audit
         $preProbe = $this->probeMediaStream($inputPath);
-        if (empty($preProbe)) {
-            Log::warning('FFprobe pre-audit failed to parse input stream metadata', ['file' => $inputPath]);
-        }
-
         $sourceVideoCodec = strtolower($preProbe['codec'] ?? 'unknown');
         $sourceAudioCodec = strtolower($preProbe['audio_codec'] ?? 'unknown');
         $hasAudio = (bool) ($preProbe['has_audio'] ?? false);
@@ -870,7 +951,7 @@ class MediaProcessor
         $sourceFps = $preProbe['fps'] ?? null;
         $sourceSize = filesize($inputPath);
 
-        Log::info('Media Normalization Pre-Audit', [
+        Log::info('Media Normalization Pre-Audit', LogSanitizer::sanitizeContext([
             'platform' => $platformSlug,
             'format_id' => $formatId,
             'video_codec' => $sourceVideoCodec,
@@ -879,27 +960,23 @@ class MediaProcessor
             'resolution' => "{$sourceWidth}x{$sourceHeight}",
             'duration' => $duration,
             'size_bytes' => $sourceSize,
-        ]);
+        ]));
 
         $outputExt = $isAudio ? 'mp3' : 'mp4';
         $outputPath = $tempDir . "/hzd_opt_{$randomHash}.{$outputExt}";
-        $timeoutSeconds = config('media.task_timeout_seconds', 900);
+        $timeoutSeconds = (int) config('media.process_timeout_seconds', 1200);
 
         if ($isAudio) {
-            // Audio-only pipeline: MP3 320k with ID3v2 metadata
             $needsAudioTranscode = ($sourceAudioCodec !== 'mp3');
             if (!$needsAudioTranscode && pathinfo($inputPath, PATHINFO_EXTENSION) === 'mp3') {
-                // Already pristine MP3
                 return $inputPath;
             }
 
-            $this->updateTaskProgress($progressKey, [
+            $activeReporter->report([
                 'status' => 'processing',
                 'stage' => 'transcoding',
                 'percent' => 88,
                 'message' => 'Transcoding pristine MP3 audio track (320kbps)...',
-                'speed_human' => null,
-                'eta_human' => null,
             ], true);
 
             $ffmpegCmd = [
@@ -914,22 +991,13 @@ class MediaProcessor
                 $outputPath
             ];
         } else {
-            // Codec compatibility policy:
-            // H.264/AVC  → always stream-copy (universally compatible)
-            // VP9 / AV1  → stream-copy ONLY for resolutions above 1080p (1440p, 2160p);
-            //              transcode to H.264 for ≤1080p for mobile/iOS Gallery compatibility.
-            //              Transcoding 4K VP9→H264 is impractical (20-60+ min), so we keep
-            //              VP9/AV1 at high resolutions and accept the reduced mobile compatibility.
-            // HEVC/H.265 → always transcode to H.264 (current behavior, unchanged)
-            // tiktok_sd  → always transcode + downscale (current behavior, unchanged)
-            $isHighResolution     = ($sourceWidth > 1920 || $sourceHeight > 1920);
-            $isH264Native         = in_array($sourceVideoCodec, ['h264', 'avc1', 'avc'], true);
-            $isVp9OrAv1           = in_array($sourceVideoCodec, ['vp9', 'vp09', 'av1', 'av01'], true);
-            $isAudioCompatible    = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
-            $sourceAudioChannels  = (int) ($preProbe['audio_channels'] ?? 2);
-            $needsAudioDownmix    = ($hasAudio && $sourceAudioChannels > 2); // 5.1 → stereo for mobile
+            $isHighResolution = ($sourceWidth > 1920 || $sourceHeight > 1920);
+            $isH264Native = in_array($sourceVideoCodec, ['h264', 'avc1', 'avc'], true);
+            $isVp9OrAv1 = in_array($sourceVideoCodec, ['vp9', 'vp09', 'av1', 'av01'], true);
+            $isAudioCompatible = !$hasAudio || in_array($sourceAudioCodec, ['aac', 'mp4a.40.2', 'mp4a.40.5'], true);
+            $sourceAudioChannels = (int) ($preProbe['audio_channels'] ?? 2);
+            $needsAudioDownmix = ($hasAudio && $sourceAudioChannels > 2);
 
-            // VP9/AV1: stream-copy only when resolution exceeds 1080p
             $isVideoDirectCompatible =
                 ($isH264Native && $formatId !== 'tiktok_sd')
                 || ($isVp9OrAv1 && $isHighResolution && $formatId !== 'tiktok_sd');
@@ -939,13 +1007,11 @@ class MediaProcessor
                     ? 'Optimizing MP4 container for universal playback (faststart)...'
                     : 'Converting audio to standard AAC stereo and optimizing MP4 container...';
 
-                $this->updateTaskProgress($progressKey, [
+                $activeReporter->report([
                     'status'  => 'processing',
                     'stage'   => 'optimizing',
                     'percent' => 92,
                     'message' => $msg,
-                    'speed_human' => null,
-                    'eta_human'   => null,
                 ], true);
 
                 $ffmpegCmd = [
@@ -965,7 +1031,6 @@ class MediaProcessor
                     $ffmpegCmd[] = '-b:a';
                     $ffmpegCmd[] = '192k';
                     if ($needsAudioDownmix) {
-                        // Downmix 5.1/multi-channel → stereo for mobile player compatibility
                         $ffmpegCmd[] = '-ac';
                         $ffmpegCmd[] = '2';
                     }
@@ -975,21 +1040,16 @@ class MediaProcessor
                 $ffmpegCmd[] = '+faststart';
                 $ffmpegCmd[] = $outputPath;
             } else {
-                // Incompatible video codecs (VP9/AV1 at ≤1080p, HEVC, other) or tiktok_sd:
-                // Fast transcode to universal H.264. Resolution (width×height) is always
-                // preserved — only the codec changes. No -vf scale filter is applied here.
                 $isTikTokSd = ($formatId === 'tiktok_sd');
                 $targetMsg = $isTikTokSd
                     ? "Scaling and optimizing video to standard definition (SD)..."
                     : "Converting {$sourceVideoCodec} video to universal H.264 (preserving {$sourceWidth}x{$sourceHeight})...";
 
-                $this->updateTaskProgress($progressKey, [
+                $activeReporter->report([
                     'status'      => 'processing',
                     'stage'       => 'transcoding_video',
                     'percent'     => 86,
                     'message'     => $targetMsg,
-                    'speed_human' => null,
-                    'eta_human'   => null,
                 ], true);
 
                 $ffmpegCmd = [
@@ -1006,7 +1066,6 @@ class MediaProcessor
                 ];
 
                 if ($isTikTokSd) {
-                    // Proportional downscale to 480p SD while preserving aspect ratio, never upscaling, and ensuring even pixel dimensions
                     $ffmpegCmd[] = '-vf';
                     $ffmpegCmd[] = "scale='trunc(min(1,480/min(iw,ih))*iw/2)*2:trunc(min(1,480/min(iw,ih))*ih/2)*2'";
                 }
@@ -1017,7 +1076,6 @@ class MediaProcessor
                 ]);
 
                 if ($needsAudioDownmix) {
-                    // Downmix 5.1/multi-channel → stereo for mobile player compatibility
                     $ffmpegCmd[] = '-ac';
                     $ffmpegCmd[] = '2';
                 }
@@ -1030,32 +1088,24 @@ class MediaProcessor
             }
         }
 
-        // Self-heartbeat: the background process writes its own heartbeat before
-        // the synchronous FFmpeg run. During stream-copy (no -progress pipe output)
-        // the frontend poll is the only other heartbeat source; if the browser tab
-        // is backgrounded on mobile, polls can stall for 60s+, risking the
-        // heartbeat timeout. Writing here ensures the task survives the FFmpeg pass.
-        if ($progressKey) {
-            $this->updateTaskProgress($progressKey, ['last_heartbeat_touch' => true], false);
-        }
-
-        // Execute FFmpeg normalization process with real-time progress parsing
         $process = new Process($ffmpegCmd, $tempDir);
-        $process->setTimeout($timeoutSeconds);
+        $process->setTimeout(null);
 
         $lastProgressTime = 0.0;
-        try {
-            $process->run(function ($type, $buffer) use ($progressKey, $duration, $isAudio, &$lastProgressTime, $sourceVideoCodec, $sourceWidth, $sourceHeight) {
-                if (!$progressKey || !is_string($buffer)) {
-                    return;
-                }
 
+        $this->runSupervisedProcess(
+            $process,
+            $activeReporter,
+            $deadline,
+            $tempDir,
+            $randomHash,
+
+            function (string $buffer) use ($activeReporter, $duration, &$lastProgressTime) {
                 $now = microtime(true);
                 if (($now - $lastProgressTime) < 0.20) {
                     return;
                 }
 
-                // Parse key=value pairs from FFmpeg -progress pipe:1 output
                 $lines = preg_split('/[\r\n]+/', $buffer);
                 $progressData = [];
                 foreach ($lines as $line) {
@@ -1071,7 +1121,6 @@ class MediaProcessor
                     if (isset($progressData['out_time_us'])) {
                         $outTimeSeconds = ((float) $progressData['out_time_us']) / 1000000.0;
                     } elseif (isset($progressData['out_time'])) {
-                        // format: HH:MM:SS.micro
                         $parts = explode(':', $progressData['out_time']);
                         if (count($parts) === 3) {
                             $outTimeSeconds = (((float) $parts[0]) * 3600) + (((float) $parts[1]) * 60) + ((float) $parts[2]);
@@ -1084,7 +1133,6 @@ class MediaProcessor
 
                     if ($duration > 0 && $outTimeSeconds > 0) {
                         $transPct = min(100.0, max(0.0, ($outTimeSeconds / $duration) * 100.0));
-                        // Transcoding stage weighted from 86% to 96%
                         $overallPct = min(96, max(86, (int) round(86 + ($transPct * 0.10))));
 
                         $etaSec = null;
@@ -1099,31 +1147,25 @@ class MediaProcessor
                             $msg = "Transcoding to H.264 (Frame {$frame}, {$fpsStr} fps)...";
                         }
 
-                        $this->updateTaskProgress($progressKey, [
+                        $activeReporter->report([
                             'status' => 'processing',
                             'stage' => 'transcoding_video',
                             'percent' => $overallPct,
                             'message' => $msg,
-                            'speed_human' => $speedStr ? ($speedStr . ' speed') : null,
-                            'eta' => $etaSec,
-                            'eta_human' => $etaSec ? self::formatEta($etaSec) : null,
+                            'eta_seconds' => $etaSec,
                         ]);
                         $lastProgressTime = $now;
                     }
                 }
-            });
-        } catch (\Throwable $e) {
-            @unlink($outputPath);
-            Log::error('FFmpeg normalization execution error', \App\Services\Security\LogSanitizer::sanitizeContext(['error' => $e->getMessage()]));
-            throw new MediaProcessingException("Failed during media normalization pass: " . $e->getMessage());
-        }
+            }
+        );
 
         clearstatcache(true, $outputPath);
 
         if (!$process->isSuccessful() || !file_exists($outputPath) || filesize($outputPath) < 10000) {
             @unlink($outputPath);
             $errOutput = $process->getErrorOutput() ?: $process->getOutput();
-            Log::error('FFmpeg normalization process failed', \App\Services\Security\LogSanitizer::sanitizeContext([
+            Log::error('FFmpeg normalization process failed', LogSanitizer::sanitizeContext([
                 'exit_code' => $process->getExitCode(),
                 'stderr' => $errOutput,
                 'cmd' => implode(' ', $ffmpegCmd),
@@ -1131,14 +1173,12 @@ class MediaProcessor
             throw new MediaProcessingException("Media compatibility normalization failed to generate valid output.");
         }
 
-        // 3. Strict Post-Audit FFprobe Validation
-        $this->updateTaskProgress($progressKey, [
+        // Post-Audit FFprobe Validation
+        $activeReporter->report([
             'status' => 'processing',
             'stage' => 'validating',
             'percent' => 97,
             'message' => 'Validating media stream dimensions and audio tracks...',
-            'speed_human' => null,
-            'eta_human' => null,
         ], true);
 
         $postProbe = $this->probeMediaStream($outputPath);
@@ -1160,27 +1200,25 @@ class MediaProcessor
                 throw new MediaProcessingException("Final normalized video has invalid dimensions ({$finalWidth}x{$finalHeight}).");
             }
 
-            // Verify video codec is a valid web-compatible standard (H.264, HEVC, VP9, AV1)
             $validOutputCodecs = ['h264', 'avc1', 'avc', 'hevc', 'h265', 'hev1', 'hvc1', 'vp9', 'vp09', 'av1', 'av01'];
             if (!in_array($finalVideoCodec, $validOutputCodecs, true)) {
                 @unlink($outputPath);
-                Log::error('Media Normalization failed — output video codec is unsupported', \App\Services\Security\LogSanitizer::sanitizeContext([
+                Log::error('Media Normalization failed — output video codec is unsupported', LogSanitizer::sanitizeContext([
                     'actual' => $finalVideoCodec,
                 ]));
                 throw new MediaProcessingException("Video normalization failed to produce compatible MP4 output ({$finalVideoCodec}).");
             }
 
-            // Verify audio track was preserved if source contained audio
             if ($hasAudio && (!$finalHasAudio || $finalAudioCodec === 'none')) {
                 @unlink($outputPath);
-                Log::error('Media Normalization failed — audio track lost during normalization', \App\Services\Security\LogSanitizer::sanitizeContext([
+                Log::error('Media Normalization failed — audio track lost during normalization', LogSanitizer::sanitizeContext([
                     'source_audio' => $sourceAudioCodec,
                     'post_has_audio' => $finalHasAudio,
                 ]));
                 throw new MediaProcessingException("The downloaded video audio track was lost during processing. Download aborted to protect media integrity.");
             }
 
-            Log::info('Media Normalization Successful', \App\Services\Security\LogSanitizer::sanitizeContext([
+            Log::info('Media Normalization Successful', LogSanitizer::sanitizeContext([
                 'platform' => $platformSlug,
                 'source_codec' => $sourceVideoCodec,
                 'output_codec' => $finalVideoCodec,
@@ -1194,7 +1232,6 @@ class MediaProcessor
             ]));
         }
 
-        // Clean up input file if it was different from output path
         if ($inputPath !== $outputPath && file_exists($inputPath)) {
             @unlink($inputPath);
         }
@@ -1306,7 +1343,7 @@ class MediaProcessor
                 'ip_hash' => hash('sha256', $clientIp),
             ]);
         } catch (\Throwable $e) {
-            Log::warning('Failed to record download log', \App\Services\Security\LogSanitizer::sanitizeContext(['error' => $e->getMessage()]));
+            Log::warning('Failed to record download log', LogSanitizer::sanitizeContext(['error' => $e->getMessage()]));
         }
     }
 
@@ -1372,7 +1409,7 @@ class MediaProcessor
                 return $result;
             }
         } catch (\Throwable $e) {
-            Log::warning('FFprobe media stream inspection failed', \App\Services\Security\LogSanitizer::sanitizeContext(['file' => $filePath, 'error' => $e->getMessage()]));
+            Log::warning('FFprobe media stream inspection failed', LogSanitizer::sanitizeContext(['file' => $filePath, 'error' => $e->getMessage()]));
         }
 
         return [];
@@ -1380,7 +1417,6 @@ class MediaProcessor
 
     /**
      * Build an exact, quality-guaranteed stream selector for the chosen format ID.
-     * Prevents silent downscaling by strictly targeting the requested resolution tier.
      */
     public function buildFormatSelector(string $formatId): string
     {
@@ -1395,6 +1431,22 @@ class MediaProcessor
             'res_240' => 'bestvideo[height<=240]+bestaudio/bestvideo[width<=240]+bestaudio/bestvideo[height<=426][height>=360]+bestaudio/bestvideo[width<=426][width>=360]+bestaudio',
             'res_144' => 'bestvideo[height<=144]+bestaudio/bestvideo[width<=144]+bestaudio/bestvideo[height<=256]+bestaudio/bestvideo[width<=256]+bestaudio',
             default => 'bestvideo+bestaudio',
+        };
+    }
+
+    /**
+     * Fallback selector for retry attempts.
+     */
+    public function buildFallbackFormatSelector(string $formatId): string
+    {
+        return match ($formatId) {
+            'res_2160', 'res_4k' => 'best[height<=2160]/bestvideo[height<=2160]+bestaudio/best',
+            'res_1440', 'res_2k' => 'best[height<=1440]/bestvideo[height<=1440]+bestaudio/best',
+            'res_1080', 'tiktok_hd', 'fb_hd' => 'best[height<=1080]/bestvideo[height<=1080]+bestaudio/best',
+            'res_720', 'best_video' => 'best[height<=720]/bestvideo[height<=720]+bestaudio/best',
+            'res_480', 'tiktok_sd' => 'best[height<=480]/bestvideo[height<=480]+bestaudio/best',
+            'fb_sd', 'res_360' => 'best[height<=360]/bestvideo[height<=360]+bestaudio/best',
+            default => 'best',
         };
     }
 }

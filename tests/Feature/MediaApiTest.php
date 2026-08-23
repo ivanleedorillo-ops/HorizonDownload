@@ -229,10 +229,13 @@ class MediaApiTest extends TestCase
         $mockService = Mockery::mock(MediaService::class);
         $mockService->shouldReceive('startAsyncPreparation')
             ->once()
-            ->with('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'res_1080')
+            ->with('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'res_1080', null)
             ->andReturn([
-                'task_id' => 'task_test12345678',
-                'status' => 'processing',
+                'task_id' => 'prep_test12345678',
+                'task_token' => 'test_token_abc123',
+                'status' => 'queued',
+                'stage' => 'queued',
+                'percent' => 0,
                 'message' => 'Preparing media download...',
             ]);
 
@@ -247,10 +250,13 @@ class MediaApiTest extends TestCase
             ->assertJson([
                 'success' => true,
                 'async' => true,
-                'task_id' => 'task_test12345678',
-                'status' => 'processing',
+                'task_id' => 'prep_test12345678',
+                'task_token' => 'test_token_abc123',
+                'status' => 'queued',
+                'stage' => 'queued',
             ]);
     }
+
 
     public function test_prohibited_caller_fields_are_rejected_on_download_ticket(): void
     {
@@ -391,9 +397,9 @@ class MediaApiTest extends TestCase
         $mockService = Mockery::mock(MediaService::class);
         $mockService->shouldReceive('getTaskStatus')
             ->once()
-            ->with('task_test12345678')
+            ->with('prep_test12345678', 'valid_task_token_123')
             ->andReturn([
-                'task_id' => 'task_test12345678',
+                'task_id' => 'prep_test12345678',
                 'status' => 'completed',
                 'stage' => 'ready',
                 'percent' => 100,
@@ -405,12 +411,14 @@ class MediaApiTest extends TestCase
 
         $this->app->instance(MediaService::class, $mockService);
 
-        $response = $this->getJson('/api/media/download-ticket/task_test12345678/status');
+        $response = $this->getJson('/api/media/download-ticket/prep_test12345678/status', [
+            'X-Preparation-Token' => 'valid_task_token_123',
+        ]);
 
         $response->assertStatus(200)
             ->assertJson([
                 'success' => true,
-                'task_id' => 'task_test12345678',
+                'task_id' => 'prep_test12345678',
                 'status' => 'completed',
                 'download_url' => url('/download/test-ticket-uuid'),
                 'filename' => 'horizon_youtube_123456.mp4',
@@ -423,12 +431,14 @@ class MediaApiTest extends TestCase
         $mockService = Mockery::mock(MediaService::class);
         $mockService->shouldReceive('cancelTask')
             ->once()
-            ->with('task_test12345678')
+            ->with('prep_test12345678', 'valid_task_token_123')
             ->andReturn(true);
 
         $this->app->instance(MediaService::class, $mockService);
 
-        $response = $this->postJson('/api/media/download-ticket/task_test12345678/cancel');
+        $response = $this->postJson('/api/media/download-ticket/prep_test12345678/cancel', [], [
+            'X-Preparation-Token' => 'valid_task_token_123',
+        ]);
 
         $response->assertStatus(200)
             ->assertJson([
@@ -436,6 +446,7 @@ class MediaApiTest extends TestCase
                 'message' => 'Download preparation task has been cancelled.',
             ]);
     }
+
 
     public function test_download_stream_returns_404_for_invalid_ticket(): void
     {

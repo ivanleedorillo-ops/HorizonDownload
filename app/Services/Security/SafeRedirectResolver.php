@@ -103,7 +103,8 @@ class SafeRedirectResolver
         string $streamUrl,
         string $destinationPath,
         ?int $maxRedirects = null,
-        int $timeout = 90
+        int $timeout = 90,
+        ?callable $progressCallback = null
     ): bool {
         $rawLimit = $maxRedirects ?? (int) config('media.max_redirect_limit', 5);
         $limit = max(1, min(10, $rawLimit));
@@ -133,31 +134,67 @@ class SafeRedirectResolver
                 throw new RuntimeException('Failed to initialize cURL handle.');
             }
 
-            // Pin DNS to verified IP address using CurlResolveHelper (supporting IPv4 and bracketed IPv6)
-            $resolveEntry = CurlResolveHelper::formatResolveEntry($host, $port, $pinnedIp);
-            curl_setopt($ch, CURLOPT_RESOLVE, [$resolveEntry]);
-            curl_setopt($ch, CURLOPT_FILE, $fp);
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false); // Strict manual redirect handling
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-            curl_setopt($ch, CURLOPT_USERAGENT, 'HorizonDownload/2.0');
+            $abortException = null;
+            $aborted = false;
 
-            $headers = [];
-            curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $headerLine) use (&$headers) {
-                $len = strlen($headerLine);
-                $parts = explode(':', $headerLine, 2);
-                if (count($parts) === 2) {
-                    $headers[strtolower(trim($parts[0]))] = trim($parts[1]);
+            try {
+                // Pin DNS to verified IP address using CurlResolveHelper (supporting IPv4 and bracketed IPv6)
+                $resolveEntry = CurlResolveHelper::formatResolveEntry($host, $port, $pinnedIp);
+                curl_setopt($ch, CURLOPT_RESOLVE, [$resolveEntry]);
+                curl_setopt($ch, CURLOPT_FILE, $fp);
+                curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false); // Strict manual redirect handling
+                curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+                curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+                curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+                curl_setopt($ch, CURLOPT_USERAGENT, 'HorizonDownload/2.0');
+
+                if ($progressCallback !== null) {
+                    curl_setopt($ch, CURLOPT_NOPROGRESS, false);
+                    curl_setopt($ch, CURLOPT_PROGRESSFUNCTION, function ($ch, $dlTotal, $dlNow, $ulTotal, $ulNow) use ($progressCallback, &$abortException, &$aborted) {
+                        try {
+                            $abort = $progressCallback((int) $dlTotal, (int) $dlNow);
+                            if ($abort) {
+                                $aborted = true;
+                                return 1;
+                            }
+                        } catch (\Throwable $e) {
+                            $abortException = $e;
+                            $aborted = true;
+                            return 1;
+                        }
+                        return 0;
+                    });
                 }
-                return $len;
-            });
 
-            $success = curl_exec($ch);
-            $errno = curl_errno($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
-            fclose($fp);
+                $headers = [];
+                curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $headerLine) use (&$headers) {
+                    $len = strlen($headerLine);
+                    $parts = explode(':', $headerLine, 2);
+                    if (count($parts) === 2) {
+                        $headers[strtolower(trim($parts[0]))] = trim($parts[1]);
+                    }
+                    return $len;
+                });
+
+                $success = curl_exec($ch);
+                $errno = curl_errno($ch);
+                $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            } finally {
+                if ($ch !== false) {
+                    curl_close($ch);
+                }
+                if ($fp !== false && is_resource($fp)) {
+                    fclose($fp);
+                }
+            }
+
+            if ($aborted || $abortException !== null) {
+                @unlink($destinationPath);
+                if ($abortException !== null) {
+                    throw $abortException;
+                }
+                throw new RuntimeException('Media stream transfer aborted by progress callback.');
+            }
 
             if (!$success || $errno !== 0 || $httpCode === 0) {
                 @unlink($destinationPath);
@@ -212,6 +249,7 @@ class SafeRedirectResolver
     }
 
     /**
+
      * Perform a lightweight HTTP probe with DNS pinning to safely inspect headers without executing unverified redirects.
      *
      * @return array{is_redirect: bool, location: ?string, status_code: int}

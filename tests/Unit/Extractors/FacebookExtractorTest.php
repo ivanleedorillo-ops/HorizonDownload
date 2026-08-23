@@ -10,13 +10,14 @@ class TestableFacebookExtractor extends FacebookExtractor
 {
     public ?array $mockDumpData = null;
 
-    protected function executeYtDlpDump(string $url): array
+    protected function executeYtDlpDump(string $url, ?float $overallDeadline = null): array
     {
         if ($this->mockDumpData !== null) {
             return $this->mockDumpData;
         }
         throw new RuntimeException("TestableFacebookExtractor invoked without mock data assigned for URL: {$url}");
     }
+
 }
 
 class FacebookExtractorTest extends TestCase

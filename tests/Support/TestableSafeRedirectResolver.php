@@ -57,8 +57,17 @@ class TestableSafeRedirectResolver extends SafeRedirectResolver
         string $streamUrl,
         string $destinationPath,
         ?int $maxRedirects = null,
-        int $timeout = 90
+        int $timeout = 90,
+        ?callable $progressCallback = null
     ): bool {
+        if ($progressCallback !== null) {
+            $abort = $progressCallback(1000, 100);
+            if ($abort) {
+                @unlink($destinationPath);
+                throw new RuntimeException('Media stream transfer aborted by progress callback.');
+            }
+        }
+
         if (isset($this->mockNetworkFailures[$streamUrl]) && $this->mockNetworkFailures[$streamUrl]) {
             @unlink($destinationPath);
             throw new RuntimeException('Media stream transfer failed due to network or connection error.');
@@ -82,4 +91,5 @@ class TestableSafeRedirectResolver extends SafeRedirectResolver
         file_put_contents($destinationPath, str_repeat('A', 16384));
         return true;
     }
+
 }

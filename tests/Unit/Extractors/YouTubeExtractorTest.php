@@ -11,13 +11,14 @@ class TestableYouTubeExtractor extends YouTubeExtractor
 {
     public ?array $mockDumpData = null;
 
-    protected function executeYtDlpDump(string $url): array
+    protected function executeYtDlpDump(string $url, ?float $overallDeadline = null): array
     {
         if ($this->mockDumpData !== null) {
             return $this->mockDumpData;
         }
         throw new RuntimeException("TestableYouTubeExtractor invoked without mock data assigned for URL: {$url}");
     }
+
 }
 
 class YouTubeExtractorTest extends TestCase

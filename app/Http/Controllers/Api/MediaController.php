@@ -201,13 +201,16 @@ class MediaController extends Controller
             $internalFormatId = $resolved['selection']['format_id'];
 
             // Start non-blocking background task using server-verified parameters
-            $task = $this->mediaService->startAsyncPreparation($sourceUrl, $internalFormatId);
+            $task = $this->mediaService->startAsyncPreparation($sourceUrl, $internalFormatId, $request->user()?->id);
 
             return response()->json([
                 'success' => true,
                 'async' => true,
                 'task_id' => $task['task_id'],
+                'task_token' => $task['task_token'],
                 'status' => $task['status'],
+                'stage' => $task['stage'],
+                'percent' => $task['percent'],
                 'message' => 'Preparing media download...',
             ]);
 
@@ -256,11 +259,23 @@ class MediaController extends Controller
     }
 
     /**
-     * Poll status of an asynchronous download preparation task.
+     * Poll status of an asynchronous download preparation task using capability authorization.
      */
-    public function getDownloadTicketStatus(string $taskId): JsonResponse
+    public function getDownloadTicketStatus(Request $request, string $taskId): JsonResponse
     {
-        $task = $this->mediaService->getTaskStatus($taskId);
+        $token = $request->header('X-Preparation-Token') ?: $request->bearerToken();
+        if (!$token) {
+            return response()->json([
+                'success' => false,
+                'status' => 'not_found',
+                'error' => [
+                    'code' => 'TASK_NOT_FOUND',
+                    'message' => 'The download preparation task was not found or has expired.',
+                ],
+            ], 404);
+        }
+
+        $task = $this->mediaService->getTaskStatus($taskId, $token);
 
         if (!$task) {
             return response()->json([
@@ -273,36 +288,36 @@ class MediaController extends Controller
             ], 404);
         }
 
-        return response()->json([
-            'success' => true,
-            'task_id' => $task['task_id'] ?? $taskId,
-            'status' => $task['status'] ?? 'processing',
-            'stage' => $task['stage'] ?? 'initializing',
-            'percent' => (int) ($task['percent'] ?? 0),
-            'message' => $task['message'] ?? 'Preparing media download...',
-            'downloaded_bytes' => $task['downloaded_bytes'] ?? null,
-            'total_bytes' => $task['total_bytes'] ?? null,
-            'downloaded_human' => $task['downloaded_human'] ?? null,
-            'total_human' => $task['total_human'] ?? null,
-            'speed' => $task['speed'] ?? null,
-            'speed_human' => $task['speed_human'] ?? null,
-            'eta' => $task['eta'] ?? null,
-            'eta_human' => $task['eta_human'] ?? null,
-            'stream' => $task['stream'] ?? null,
-            'download_url' => $task['download_url'] ?? null,
-            'filename' => $task['filename'] ?? null,
-            'filesize' => $task['filesize'] ?? null,
-            'ticket_id' => $task['ticket_id'] ?? null,
-            'error' => $task['error'] ?? null,
-        ]);
+        return response()->json(array_merge(['success' => true], $task));
     }
 
     /**
-     * Cancel an ongoing download preparation task.
+     * Cancel an ongoing download preparation task using capability authorization.
      */
-    public function cancelDownloadTicket(string $taskId): JsonResponse
+    public function cancelDownloadTicket(Request $request, string $taskId): JsonResponse
     {
-        $this->mediaService->cancelTask($taskId);
+        $token = $request->header('X-Preparation-Token') ?: $request->bearerToken();
+        if (!$token) {
+            return response()->json([
+                'success' => false,
+                'error' => [
+                    'code' => 'TASK_NOT_FOUND',
+                    'message' => 'The download preparation task was not found or has expired.',
+                ],
+            ], 404);
+        }
+
+        $cancelled = $this->mediaService->cancelTask($taskId, $token);
+
+        if (!$cancelled) {
+            return response()->json([
+                'success' => false,
+                'error' => [
+                    'code' => 'TASK_NOT_FOUND',
+                    'message' => 'The download preparation task was not found or has expired.',
+                ],
+            ], 404);
+        }
 
         return response()->json([
             'success' => true,
@@ -311,39 +326,16 @@ class MediaController extends Controller
     }
 
     /**
-     * Get real-time download progress for a given progress key.
+     * Deprecated legacy progress endpoint.
      */
     public function downloadProgress(string $progressKey): JsonResponse
     {
-        $data = \Illuminate\Support\Facades\Cache::get("download_progress_{$progressKey}");
-
-        if (!$data) {
-            return response()->json([
-                'success' => false,
-                'completed' => true,
-                'error' => true,
-                'message' => 'The download preparation task was not found or has expired. Please try again.',
-                'data' => [
-                    'stage' => 'error',
-                    'message' => 'The download preparation task was not found or has expired.',
-                    'completed' => true,
-                    'error' => true,
-                ],
-                'progress' => [
-                    'stage' => 'error',
-                    'message' => 'The download preparation task was not found or has expired.',
-                    'completed' => true,
-                    'error' => true,
-                ]
-            ]);
-        }
-
         return response()->json([
-            'success' => !($data['error'] ?? false),
-            'completed' => $data['completed'] ?? false,
-            'error' => $data['error'] ?? false,
-            'data' => $data,
-            'progress' => $data,
-        ]);
+            'success' => false,
+            'error' => [
+                'code' => 'ENDPOINT_DEPRECATED',
+                'message' => 'This legacy progress polling endpoint has been deprecated. Please use durable task status endpoints.',
+            ],
+        ], 410);
     }
 }

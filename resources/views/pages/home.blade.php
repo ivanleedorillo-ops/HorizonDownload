@@ -553,6 +553,7 @@ function mediaDownloader() {
         downloadStarted: false,
         lastDownloadUrl: '',
         activeTaskId: null,
+        activeTaskToken: null,
         statusPollTimer: null,
         progressPercent: 0,
         progressStage: 'initializing',
@@ -588,14 +589,19 @@ function mediaDownloader() {
 
         getFriendlyStageLabel() {
             const map = {
+                'queued': 'Queued',
+                'waiting_capacity': 'Waiting for Capacity',
                 'initializing': 'Connecting',
                 'downloading': 'Downloading',
                 'downloading_video': 'Downloading Video',
                 'downloading_audio': 'Downloading Audio',
-                'merging_streams': 'Combining Streams',
+                'merging': 'Combining Streams',
+                'transcoding': 'Preparing Audio',
                 'transcoding_video': 'Preparing Video',
-                'finalizing': 'Checking File',
-                'completed': 'Ready'
+                'optimizing': 'Optimizing',
+                'validating': 'Checking File',
+                'completed': 'Ready',
+                'ready': 'Ready'
             };
             return map[this.progressStage] || 'Processing';
         },
@@ -646,7 +652,6 @@ function mediaDownloader() {
                         }
                     }
                 } catch (err) {
-                    // Clipboard access denied, user dismissed prompt, or WebView policy block
                     if (this.$refs.urlInput) {
                         this.$refs.urlInput.focus();
                         if (this.url) {
@@ -661,7 +666,6 @@ function mediaDownloader() {
                 }
             }
 
-            // Fallback for non-secure HTTP (e.g. LAN http://192.168.x.x:8080) or unsupported browsers
             if (this.$refs.urlInput) {
                 this.$refs.urlInput.focus();
                 if (this.url) {
@@ -772,10 +776,11 @@ function mediaDownloader() {
 
                 const data = await response.json();
 
-                if (data.success && data.async && data.task_id) {
+                if (data.success && data.async && data.task_id && data.task_token) {
                     this.activeTaskId = data.task_id;
+                    this.activeTaskToken = data.task_token;
                     this.saveSessionState();
-                    this.pollTaskStatus(data.task_id);
+                    this.pollTaskStatus(data.task_id, data.task_token);
                 } else if (data.success && data.download_url) {
                     this.completeDownload(data);
                 } else {
@@ -801,11 +806,11 @@ function mediaDownloader() {
             }
         },
 
-        pollTaskStatus(taskId) {
+        pollTaskStatus(taskId, taskToken) {
             this.stopPolling();
+            const token = taskToken || this.activeTaskToken || '';
 
             const pollNext = async () => {
-                // If task was cancelled, changed, or downloading state stopped, abort polling
                 if (this.activeTaskId !== taskId || !this.downloading) {
                     return;
                 }
@@ -814,17 +819,28 @@ function mediaDownloader() {
                     const response = await fetch(`/api/media/download-ticket/${taskId}/status`, {
                         headers: {
                             'Accept': 'application/json',
+                            'X-Preparation-Token': token,
                             'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content')
                         }
                     });
 
-                    // Check again in case state changed during network await
                     if (this.activeTaskId !== taskId || !this.downloading) {
                         return;
                     }
 
+                    if (response.status === 404 || response.status === 410) {
+                        this.stopPolling();
+                        this.disableLeaveWarning();
+                        this.downloading = false;
+                        this.downloadStarted = false;
+                        this.downloadError = 'The media download preparation task was not found or has expired. Please try again.';
+                        this.activeTaskId = null;
+                        this.activeTaskToken = null;
+                        this.saveSessionState();
+                        return;
+                    }
+
                     if (!response.ok) {
-                        // Retry sequentially after 1 second if network blip
                         this.statusPollTimer = setTimeout(pollNext, 1000);
                         return;
                     }
@@ -842,6 +858,7 @@ function mediaDownloader() {
                         this.downloadStarted = false;
                         this.downloadError = data.error?.message || data.error || data.message || 'Media preparation failed.';
                         this.activeTaskId = null;
+                        this.activeTaskToken = null;
                         this.saveSessionState();
                         return;
                     }
@@ -868,6 +885,7 @@ function mediaDownloader() {
                         this.downloadStarted = false;
                         this.downloadError = data.error?.message || data.error || data.message || 'Media preparation failed on the server.';
                         this.activeTaskId = null;
+                        this.activeTaskToken = null;
                         this.saveSessionState();
                         return;
                     } else if (data.status === 'cancelled') {
@@ -876,21 +894,20 @@ function mediaDownloader() {
                         this.downloading = false;
                         this.downloadStarted = false;
                         this.activeTaskId = null;
+                        this.activeTaskToken = null;
                         this.saveSessionState();
                         return;
                     }
 
-                    // Still in progress: wait 750ms before initiating the next sequential request
+                    // Still in progress: wait 750ms before initiating next sequential request
                     this.statusPollTimer = setTimeout(pollNext, 750);
                 } catch (err) {
-                    // On fetch network failure, retry sequentially after 1.5s if still active
                     if (this.activeTaskId === taskId && this.downloading) {
                         this.statusPollTimer = setTimeout(pollNext, 1500);
                     }
                 }
             };
 
-            // Start sequential polling immediately
             pollNext();
         },
 
@@ -901,6 +918,7 @@ function mediaDownloader() {
             this.downloadStarted = true;
             this.lastDownloadUrl = data.download_url;
             this.activeTaskId = null;
+            this.activeTaskToken = null;
             this.saveSessionState();
 
             this.triggerNativeDownload(data.download_url);
@@ -909,30 +927,18 @@ function mediaDownloader() {
         triggerNativeDownload(downloadUrl) {
             if (!downloadUrl) return;
 
-            // Programmatic <a> click is the modern, universally-recommended
-            // mechanism for triggering attachment downloads from JavaScript,
-            // including from timer/setInterval callbacks (no direct user
-            // gesture required for <a download> in Chrome, Firefox, Edge).
-            //
-            // Same-origin URL: the 'download' attribute is fully honoured.
-            //
-            // Safari / iOS: programmatic clicks from timer callbacks may be
-            // blocked. The visible "Download Manually" button in the UI
-            // is the guaranteed fallback for those browsers.
             try {
                 const a = document.createElement('a');
                 a.href = downloadUrl;
-                a.download = '';    // empty: let Content-Disposition name the file
+                a.download = '';
                 a.rel = 'noopener';
                 a.style.display = 'none';
                 document.body.appendChild(a);
                 a.click();
-                // Small delay before removal so the click event fully propagates
                 setTimeout(() => {
                     try { document.body.removeChild(a); } catch (_) {}
                 }, 300);
             } catch (e) {
-                // Last-resort fallback: direct navigation
                 try {
                     window.location.assign(downloadUrl);
                 } catch (err) {
@@ -945,12 +951,14 @@ function mediaDownloader() {
             if (!this.activeTaskId) return;
 
             const taskIdToCancel = this.activeTaskId;
+            const token = this.activeTaskToken;
             this.stopPolling();
 
             this.disableLeaveWarning();
             this.downloading = false;
             this.downloadStarted = false;
             this.activeTaskId = null;
+            this.activeTaskToken = null;
             this.saveSessionState();
 
             try {
@@ -958,6 +966,7 @@ function mediaDownloader() {
                     method: 'POST',
                     headers: {
                         'Accept': 'application/json',
+                        'X-Preparation-Token': token || '',
                         'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content')
                     }
                 });
@@ -980,6 +989,7 @@ function mediaDownloader() {
             this.downloadStarted = false;
             this.lastDownloadUrl = '';
             this.activeTaskId = null;
+            this.activeTaskToken = null;
             this.platformBadge = 'Auto-Detect';
             this.stopPolling();
             this.disableLeaveWarning();
@@ -996,6 +1006,7 @@ function mediaDownloader() {
                     selectedFormat: this.selectedFormat,
                     lastSelectedFormat: this.lastSelectedFormat,
                     activeTaskId: this.activeTaskId,
+                    activeTaskToken: this.activeTaskToken,
                     downloadStarted: this.downloadStarted,
                     lastDownloadUrl: this.lastDownloadUrl,
                     platformBadge: this.platformBadge
@@ -1018,16 +1029,18 @@ function mediaDownloader() {
                     this.lastDownloadUrl = data.lastDownloadUrl || '';
                     this.platformBadge = data.platformBadge || 'Auto-Detect';
 
-                    if (data.activeTaskId && this.state === 'success') {
+                    if (data.activeTaskId && data.activeTaskToken && this.state === 'success') {
                         this.activeTaskId = data.activeTaskId;
+                        this.activeTaskToken = data.activeTaskToken;
                         this.downloading = true;
                         this.enableLeaveWarning();
-                        this.pollTaskStatus(data.activeTaskId);
+                        this.pollTaskStatus(data.activeTaskId, data.activeTaskToken);
                     }
                 }
             } catch (e) {}
         }
     };
+
 }
 </script>
 @endsection

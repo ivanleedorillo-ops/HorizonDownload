@@ -2,6 +2,7 @@
 
 namespace App\Services\Media\Extractors;
 
+use App\Exceptions\MediaDeadlineExceededException;
 use App\Exceptions\MediaProcessingException;
 use App\Exceptions\MediaUnavailableException;
 use Illuminate\Support\Facades\Log;
@@ -10,12 +11,45 @@ use Symfony\Component\Process\Process;
 abstract class BaseExtractor
 {
     /**
+     * Calculate bounded yt-dlp process and socket timeouts based on remaining deadline.
+     *
+     * @return array{process_timeout: int, socket_timeout: int}
+     * @throws MediaDeadlineExceededException
+     */
+    public static function calculateYtDlpTimeoutBudget(?float $overallDeadline): array
+    {
+        if ($overallDeadline === null) {
+            return [
+                'process_timeout' => 30,
+                'socket_timeout' => 30,
+            ];
+        }
+
+        $remaining = $overallDeadline - microtime(true);
+        if ($remaining < 2.0) {
+            throw new MediaDeadlineExceededException('Overall media processing deadline exceeded before yt-dlp metadata extraction.');
+        }
+
+        $processTimeout = min(30, max(1, (int) floor($remaining)));
+        $socketTimeout = min(30, $processTimeout);
+
+        return [
+            'process_timeout' => $processTimeout,
+            'socket_timeout' => $socketTimeout,
+        ];
+    }
+
+    /**
      * Safely execute yt-dlp command using Symfony Process with strict argument isolation.
      *
-     * @throws MediaUnavailableException|MediaProcessingException
+     * @throws MediaUnavailableException|MediaProcessingException|MediaDeadlineExceededException
      */
-    protected function executeYtDlpDump(string $url): array
+    protected function executeYtDlpDump(string $url, ?float $overallDeadline = null): array
     {
+        $budget = self::calculateYtDlpTimeoutBudget($overallDeadline);
+        $timeout = $budget['process_timeout'];
+        $socketTimeout = $budget['socket_timeout'];
+
         $python = config('media.python_binary', 'python');
         $ffmpegBinary = config('media.ffmpeg_binary');
         $nodeBinary = config('media.node_binary', 'C:/Program Files/nodejs/node.exe');
@@ -38,7 +72,7 @@ abstract class BaseExtractor
             '--ignore-errors',
             '--no-color',
             '--format-sort', 'res,vcodec:h264,vcodec:vp9,vcodec:av1,fps',
-            '--socket-timeout', '30',
+            '--socket-timeout', (string) $socketTimeout,
         ]);
 
         if (str_contains(strtolower($url), 'tiktok.com')) {
@@ -59,17 +93,26 @@ abstract class BaseExtractor
         }
 
         $process = new Process($command, $tempPath, $env);
-        $process->setTimeout(30);
+        $process->setTimeout($timeout);
 
         try {
             $process->run();
         } catch (\Throwable $e) {
+            if ($overallDeadline !== null && microtime(true) >= $overallDeadline) {
+                throw new MediaDeadlineExceededException('Overall media processing deadline exceeded during yt-dlp metadata extraction.');
+            }
             Log::error('Media extractor process failure', \App\Services\Security\LogSanitizer::sanitizeContext([
                 'error' => $e->getMessage(),
                 'url' => $url,
             ]));
             throw new MediaProcessingException('External media extractor encountered an execution error.');
         }
+
+        if ($overallDeadline !== null && microtime(true) >= $overallDeadline) {
+            throw new MediaDeadlineExceededException('Overall media processing deadline exceeded during yt-dlp metadata extraction.');
+        }
+
+
 
         $output = trim($process->getOutput());
         $errorOutput = trim($process->getErrorOutput());

@@ -10,7 +10,7 @@ class TestableTikTokExtractor extends TikTokExtractor
 {
     public ?array $mockDumpData = null;
 
-    protected function executeYtDlpDump(string $url): array
+    protected function executeYtDlpDump(string $url, ?float $overallDeadline = null): array
     {
         if ($this->mockDumpData !== null) {
             return $this->mockDumpData;
@@ -18,13 +18,14 @@ class TestableTikTokExtractor extends TikTokExtractor
         throw new RuntimeException("TestableTikTokExtractor executeYtDlpDump invoked without mock data assigned for URL: {$url}");
     }
 
-    protected function extractViaTikWm(string $url): array
+    protected function extractViaTikWm(string $url, ?float $overallDeadline = null): array
     {
         if ($this->mockDumpData !== null) {
             return $this->mockDumpData;
         }
         throw new RuntimeException("TestableTikTokExtractor extractViaTikWm invoked without mock data assigned for URL: {$url}");
     }
+
 }
 
 class TikTokExtractorTest extends TestCase

@@ -2,9 +2,12 @@
 
 namespace App\Services\Media\Extractors;
 
+use App\Exceptions\MediaDeadlineExceededException;
+use App\Exceptions\MediaProcessingException;
 use App\Services\Media\Contracts\MediaExtractorInterface;
 use App\Services\Media\DTOs\MediaFormatDTO;
 use App\Services\Media\DTOs\MediaMetadataDTO;
+
 
 class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
 {
@@ -15,6 +18,35 @@ class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
         'vt.tiktok.com',
         'vm.tiktok.com',
     ];
+
+    /**
+     * Calculate bounded TikWM transfer and connect timeouts based on remaining deadline.
+     *
+     * @return array{transfer_timeout: int, connect_timeout: int}
+     * @throws MediaDeadlineExceededException
+     */
+    public static function calculateTikWmTimeoutBudget(?float $overallDeadline): array
+    {
+        if ($overallDeadline === null) {
+            return [
+                'transfer_timeout' => 10,
+                'connect_timeout' => 5,
+            ];
+        }
+
+        $remaining = $overallDeadline - microtime(true);
+        if ($remaining < 1.0) {
+            throw new MediaDeadlineExceededException('Overall media processing deadline exceeded before TikWM metadata extraction.');
+        }
+
+        $transferTimeout = min(10, max(1, (int) floor($remaining)));
+        $connectTimeout = min(5, $transferTimeout);
+
+        return [
+            'transfer_timeout' => $transferTimeout,
+            'connect_timeout' => $connectTimeout,
+        ];
+    }
 
     public function supports(string $url): bool
     {
@@ -32,17 +64,27 @@ class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
         return 'tiktok';
     }
 
-    public function extractMetadata(string $url): MediaMetadataDTO
+    public function extractMetadata(string $url, ?float $overallDeadline = null): MediaMetadataDTO
     {
         $data = null;
         try {
-            $data = $this->executeYtDlpDump($url);
+            $data = $this->executeYtDlpDump($url, $overallDeadline);
+        } catch (MediaDeadlineExceededException $e) {
+            // Deadline exhaustion must immediately re-throw; NEVER attempt TikWM
+            throw $e;
         } catch (\Throwable $e) {
-            // yt-dlp failed (e.g. TikTok bot challenge), try direct mobile API
+            // Ordinary process failure, MediaUnavailableException, etc.
+            // Allow TikWM fallback when time permits
         }
 
         if (!$data || empty($data['title'])) {
-            $data = $this->extractViaTikWm($url);
+            if ($overallDeadline !== null) {
+                $remaining = $overallDeadline - microtime(true);
+                if ($remaining < 2.0) {
+                    throw new MediaDeadlineExceededException('Overall media processing deadline exceeded before TikWM metadata extraction.');
+                }
+            }
+            $data = $this->extractViaTikWm($url, $overallDeadline);
         }
 
         $title = $data['title'] ?? ($data['description'] ?? 'TikTok Video');
@@ -115,13 +157,20 @@ class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
         );
     }
 
-    protected function extractViaTikWm(string $url): array
+    protected function extractViaTikWm(string $url, ?float $overallDeadline = null): array
     {
-        $apiUrl = 'https://www.tikwm.com/api/?hd=1&url=' . urlencode($url);
+        // 1. Resolve DNS first
         $validator = app(\App\Services\Security\UrlValidator::class);
         $publicIps = $validator->resolvePublicIpAddresses('www.tikwm.com');
         $pinnedIp = $publicIps[0];
 
+        // 2. Recalculate remaining time budget AFTER DNS resolution and BEFORE initializing cURL
+        $budget = self::calculateTikWmTimeoutBudget($overallDeadline);
+        $timeout = $budget['transfer_timeout'];
+        $connectTimeout = $budget['connect_timeout'];
+
+        // 3. Initialize and configure cURL
+        $apiUrl = 'https://www.tikwm.com/api/?hd=1&url=' . urlencode($url);
         $ch = curl_init($apiUrl);
         if ($ch === false) {
             throw new \RuntimeException('Failed to initialize cURL for TikTok extraction.');
@@ -133,15 +182,22 @@ class TikTokExtractor extends BaseExtractor implements MediaExtractorInterface
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $connectTimeout);
         curl_setopt($ch, CURLOPT_USERAGENT, 'HorizonDownload/2.0');
         $res = curl_exec($ch);
         $errno = curl_errno($ch);
         curl_close($ch);
 
+        if ($overallDeadline !== null && microtime(true) >= $overallDeadline) {
+            throw new MediaDeadlineExceededException('Overall media processing deadline exceeded during TikWM metadata extraction.');
+        }
+
         if ($res === false || $errno !== 0) {
             throw new \RuntimeException('Failed to connect to TikTok extraction API.');
         }
+
+
 
         $json = json_decode($res, true);
         if (isset($json['data']) && is_array($json['data'])) {

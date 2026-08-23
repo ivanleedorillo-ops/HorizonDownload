@@ -44,12 +44,16 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Concurrency & Background Task Limits
+    | Preparation, Concurrency & Supervision Timeouts
     |--------------------------------------------------------------------------
     */
     'max_concurrent_downloads' => (int) env('MAX_CONCURRENT_DOWNLOADS', 3),
-    'task_timeout_seconds' => (int) env('MEDIA_TASK_TIMEOUT_SECONDS', 900), // 15 minutes max
-    'task_heartbeat_timeout_seconds' => (int) env('MEDIA_TASK_HEARTBEAT_TIMEOUT', 180), // 180s — mobile browsers throttle setInterval to 60s+ in background
+    'preparation_ttl_seconds' => (int) env('MEDIA_PREPARATION_TTL_SECONDS', 3600), // 1 hour task lifecycle
+    'process_timeout_seconds' => (int) env('MEDIA_PROCESS_TIMEOUT_SECONDS', 1200), // 20 minutes yt-dlp/ffmpeg
+    'job_timeout_seconds' => (int) env('MEDIA_JOB_TIMEOUT_SECONDS', 1260), // 21 minutes queue job
+    'queue_retry_after' => (int) env('MEDIA_QUEUE_RETRY_AFTER', 1320), // 22 minutes database queue retry_after
+    'lease_duration_seconds' => (int) env('MEDIA_LEASE_DURATION_SECONDS', 60),
+    'lease_heartbeat_tolerance_seconds' => (int) env('MEDIA_LEASE_HEARTBEAT_TOLERANCE_SECONDS', 120),
 
     /*
     |--------------------------------------------------------------------------
@@ -58,4 +62,3 @@ return [
     */
     'allowed_extensions' => ['mp4', 'webm', 'mp3', 'm4a', 'aac', 'opus'],
 ];
-

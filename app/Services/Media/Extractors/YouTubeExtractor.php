@@ -35,9 +35,10 @@ class YouTubeExtractor extends BaseExtractor implements MediaExtractorInterface
         return 'youtube';
     }
 
-    public function extractMetadata(string $url): MediaMetadataDTO
+    public function extractMetadata(string $url, ?float $overallDeadline = null): MediaMetadataDTO
     {
-        $data = $this->executeYtDlpDump($url);
+        $data = $this->executeYtDlpDump($url, $overallDeadline);
+
 
         $title = $data['title'] ?? 'YouTube Video';
         $thumbnail = $data['thumbnail'] ?? null;

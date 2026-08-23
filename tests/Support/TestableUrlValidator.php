@@ -15,6 +15,45 @@ class TestableUrlValidator extends UrlValidator
     /** @var array<string, array<string>|false> */
     public array $customDnsMap = [];
     public bool $bypassDnsLookup = false;
+    public bool $allowLoopback = false;
+
+    public function mockPublicDns(string $host, array $ips): void
+    {
+        $this->customDnsMap[$host] = $ips;
+    }
+
+    public function isPrivateOrRestrictedIp(string $ip): bool
+    {
+        if ($this->allowLoopback && ($ip === '127.0.0.1' || $ip === '::1')) {
+            return false;
+        }
+        return parent::isPrivateOrRestrictedIp($ip);
+    }
+
+    public function isForbiddenHost(string $host): bool
+    {
+        if ($this->allowLoopback && ($host === '127.0.0.1' || $host === 'localhost' || $host === '::1')) {
+            return false;
+        }
+        return parent::isForbiddenHost($host);
+    }
+
+    public function validateAndNormalize(string $rawUrl, bool $enforceAllowlist = false): string
+    {
+        if ($this->allowLoopback) {
+            $parsed = parse_url($rawUrl);
+            $host = $parsed['host'] ?? '';
+            if ($host === '127.0.0.1' || $host === 'localhost') {
+                $this->verifyPublicDnsResolution($host);
+                return $rawUrl;
+            }
+        }
+        return parent::validateAndNormalize($rawUrl, $enforceAllowlist);
+    }
+
+
+
+
 
     /**
      * Known public host simulation mapping for testing.

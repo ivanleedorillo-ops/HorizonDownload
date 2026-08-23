@@ -19,7 +19,8 @@ interface MediaExtractorInterface
     /**
      * Extract full video metadata and available formats for the given URL.
      */
-    public function extractMetadata(string $url): MediaMetadataDTO;
+    public function extractMetadata(string $url, ?float $overallDeadline = null): MediaMetadataDTO;
+
 
     /**
      * Resolve a direct download URL or generate a streamable temporary file path for the given format ID.
