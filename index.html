@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#071426">
+    <meta name="description" content="HorizonDownload is a secure, queue-powered Laravel media preparation and delivery project.">
+    <meta name="robots" content="index,follow">
+    <link rel="canonical" href="https://ivanleedorillo-ops.github.io/HorizonDownload/">
+    <link rel="icon" href="./public/favicon.ico">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="HorizonDownload — Secure Media Preparation">
+    <meta property="og:description" content="A durable Laravel architecture for secure media analysis, preparation, validation, and delivery.">
+    <meta property="og:url" content="https://ivanleedorillo-ops.github.io/HorizonDownload/">
+    <meta property="og:image" content="https://ivanleedorillo-ops.github.io/HorizonDownload/public/assets/images/hero_visual.jpg">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="HorizonDownload — Secure Media Preparation">
+    <meta name="twitter:description" content="Queue-powered media preparation built with Laravel, FFmpeg, and yt-dlp.">
+    <meta name="twitter:image" content="https://ivanleedorillo-ops.github.io/HorizonDownload/public/assets/images/hero_visual.jpg">
+    <title>HorizonDownload — Secure Media Preparation</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg: #050b16;
+            --surface: rgba(12, 27, 48, 0.76);
+            --surface-strong: #0d1d33;
+            --line: rgba(138, 179, 218, 0.16);
+            --text: #eff8ff;
+            --muted: #9db1c7;
+            --cyan: #20d9f5;
+            --blue: #4f8cff;
+            --green: #40e0a1;
+            --shadow: 0 30px 90px rgba(0, 0, 0, 0.35);
+        }
+
+        * { box-sizing: border-box; }
+        html { scroll-behavior: smooth; }
+        body {
+            margin: 0;
+            min-width: 320px;
+            background:
+                radial-gradient(circle at 12% 8%, rgba(32, 217, 245, 0.14), transparent 30rem),
+                radial-gradient(circle at 88% 22%, rgba(79, 140, 255, 0.16), transparent 34rem),
+                var(--bg);
+            color: var(--text);
+            font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            line-height: 1.6;
+        }
+
+        a { color: inherit; }
+        img { max-width: 100%; display: block; }
+        .skip-link { position: fixed; left: 1rem; top: -5rem; z-index: 100; padding: .75rem 1rem; background: var(--text); color: var(--bg); border-radius: .75rem; }
+        .skip-link:focus { top: 1rem; }
+        .container { width: min(1120px, calc(100% - 2rem)); margin-inline: auto; }
+
+        .site-header {
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            border-bottom: 1px solid var(--line);
+            background: rgba(5, 11, 22, 0.82);
+            backdrop-filter: blur(18px);
+        }
+
+        .nav { min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
+        .brand { display: inline-flex; align-items: center; gap: .8rem; text-decoration: none; font-weight: 850; letter-spacing: -.03em; font-size: 1.1rem; }
+        .brand-mark { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: linear-gradient(145deg, var(--cyan), var(--blue)); color: #03101c; box-shadow: 0 10px 30px rgba(32, 217, 245, .22); }
+        .brand-accent { color: var(--cyan); }
+        .nav-links { display: flex; align-items: center; gap: 1.35rem; }
+        .nav-links a { color: var(--muted); text-decoration: none; font-size: .9rem; font-weight: 650; }
+        .nav-links a:hover, .nav-links a:focus-visible { color: var(--text); }
+        .github-link { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: .75rem; background: rgba(255,255,255,.035); }
+
+        .hero { padding: 6.5rem 0 4.5rem; overflow: hidden; }
+        .hero-grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 4rem; align-items: center; }
+        .eyebrow { display: inline-flex; align-items: center; gap: .55rem; padding: .42rem .72rem; border: 1px solid rgba(32,217,245,.22); border-radius: 999px; background: rgba(32,217,245,.07); color: #a9f5ff; text-transform: uppercase; letter-spacing: .12em; font-size: .7rem; font-weight: 800; }
+        .eyebrow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 16px var(--green); }
+        h1 { margin: 1.35rem 0 1.15rem; max-width: 760px; font-size: clamp(2.75rem, 7vw, 5.8rem); line-height: .98; letter-spacing: -.065em; }
+        .gradient-text { color: transparent; background: linear-gradient(100deg, var(--cyan), #83b9ff 65%, var(--green)); -webkit-background-clip: text; background-clip: text; }
+        .lead { max-width: 650px; margin: 0; color: var(--muted); font-size: clamp(1rem, 2vw, 1.16rem); }
+        .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2rem; }
+        .button { display: inline-flex; align-items: center; justify-content: center; gap: .55rem; min-height: 48px; padding: .78rem 1.1rem; border-radius: .85rem; text-decoration: none; font-weight: 800; font-size: .9rem; transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+        .button:hover { transform: translateY(-2px); }
+        .button-primary { color: #02131f; background: linear-gradient(110deg, var(--cyan), #63a4ff); box-shadow: 0 14px 38px rgba(32,217,245,.18); }
+        .button-secondary { border: 1px solid var(--line); background: rgba(255,255,255,.04); }
+        .hero-note { margin-top: 1.2rem; color: #71869d; font-size: .78rem; }
+
+        .visual { position: relative; }
+        .visual::before { content: ""; position: absolute; inset: 15% -5% -8%; background: rgba(32,217,245,.18); filter: blur(70px); border-radius: 50%; }
+        .visual-card { position: relative; overflow: hidden; padding: .55rem; border: 1px solid rgba(117,199,255,.24); border-radius: 1.5rem; background: linear-gradient(145deg, rgba(20,45,76,.86), rgba(6,17,34,.9)); box-shadow: var(--shadow); transform: perspective(1100px) rotateY(-4deg) rotateX(2deg); }
+        .visual-card img { aspect-ratio: 16 / 10; object-fit: cover; border-radius: 1.15rem; }
+        .visual-status { position: absolute; left: 1.6rem; right: 1.6rem; bottom: 1.6rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .85rem 1rem; border: 1px solid rgba(255,255,255,.14); border-radius: 1rem; background: rgba(3,13,27,.76); backdrop-filter: blur(14px); font-size: .78rem; }
+        .status-label { color: var(--green); font-weight: 800; }
+        .status-detail { color: var(--muted); }
+
+        .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin: 1rem auto 0; overflow: hidden; border: 1px solid var(--line); border-radius: 1.15rem; background: var(--line); }
+        .metric { padding: 1.2rem; text-align: center; background: rgba(7,20,38,.94); }
+        .metric strong { display: block; color: var(--text); font-size: 1.25rem; }
+        .metric span { color: var(--muted); font-size: .76rem; }
+
+        section { padding: 5.5rem 0; }
+        .section-heading { max-width: 690px; margin-bottom: 2.2rem; }
+        .section-kicker { color: var(--cyan); text-transform: uppercase; letter-spacing: .13em; font-size: .7rem; font-weight: 850; }
+        h2 { margin: .55rem 0 .8rem; font-size: clamp(2rem, 4vw, 3.3rem); line-height: 1.08; letter-spacing: -.045em; }
+        .section-heading p { margin: 0; color: var(--muted); }
+
+        .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; }
+        .card { min-height: 235px; padding: 1.35rem; border: 1px solid var(--line); border-radius: 1.1rem; background: linear-gradient(150deg, rgba(16,35,60,.78), rgba(7,18,34,.8)); box-shadow: 0 18px 50px rgba(0,0,0,.14); }
+        .icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: .85rem; color: var(--cyan); background: rgba(32,217,245,.09); border: 1px solid rgba(32,217,245,.16); font-weight: 900; }
+        .card h3 { margin: 1rem 0 .55rem; font-size: 1.02rem; }
+        .card p { margin: 0; color: var(--muted); font-size: .87rem; }
+
+        .architecture { display: grid; grid-template-columns: .8fr 1.2fr; gap: 2.5rem; align-items: start; }
+        .flow { display: grid; gap: .75rem; }
+        .flow-step { display: grid; grid-template-columns: 42px 1fr; gap: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); }
+        .flow-number { width: 42px; height: 42px; display: grid; place-items: center; border-radius: .8rem; color: #041624; background: linear-gradient(135deg, var(--cyan), var(--green)); font-weight: 900; }
+        .flow-step strong { display: block; margin-bottom: .16rem; }
+        .flow-step span { color: var(--muted); font-size: .82rem; }
+
+        .quality-panel { padding: 2rem; border: 1px solid var(--line); border-radius: 1.3rem; background: linear-gradient(145deg, rgba(16,39,67,.82), rgba(7,18,34,.86)); }
+        .platforms { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.4rem 0 0; }
+        .platform { padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .7rem; color: #c7d9e9; background: rgba(255,255,255,.03); font-size: .8rem; font-weight: 750; }
+        .checks { display: grid; grid-template-columns: repeat(2, 1fr); gap: .75rem; margin-top: 1.6rem; }
+        .check { color: var(--muted); font-size: .84rem; }
+        .check::before { content: "✓"; color: var(--green); margin-right: .55rem; font-weight: 900; }
+
+        .notice { margin-top: 2rem; padding: 1rem 1.15rem; border-left: 3px solid var(--cyan); border-radius: .7rem; background: rgba(32,217,245,.06); color: var(--muted); font-size: .82rem; }
+        footer { padding: 2rem 0 3rem; border-top: 1px solid var(--line); color: #71869d; font-size: .8rem; }
+        .footer-row { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+        .footer-row a { color: #a9c0d6; text-decoration: none; }
+
+        @media (max-width: 900px) {
+            .hero-grid, .architecture { grid-template-columns: 1fr; }
+            .hero { padding-top: 4.5rem; }
+            .visual { max-width: 680px; }
+            .cards { grid-template-columns: repeat(2, 1fr); }
+        }
+
+        @media (max-width: 640px) {
+            .container { width: min(100% - 1.25rem, 1120px); }
+            .nav { min-height: 64px; }
+            .nav-links a:not(.github-link) { display: none; }
+            .hero { padding: 3.8rem 0 3rem; }
+            .hero-grid { gap: 2.5rem; }
+            .visual-card { transform: none; border-radius: 1rem; }
+            .visual-card img { border-radius: .75rem; }
+            .visual-status { left: 1rem; right: 1rem; bottom: 1rem; }
+            .metrics { grid-template-columns: repeat(2, 1fr); }
+            section { padding: 4rem 0; }
+            .cards, .checks { grid-template-columns: 1fr; }
+            .card { min-height: 0; }
+            .footer-row { align-items: flex-start; flex-direction: column; }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            html { scroll-behavior: auto; }
+            *, *::before, *::after { transition-duration: .01ms !important; }
+        }
+    </style>
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+        <nav class="container nav" aria-label="Primary navigation">
+            <a class="brand" href="#top" aria-label="HorizonDownload home">
+                <span class="brand-mark" aria-hidden="true">↓</span>
+                <span>Horizon<span class="brand-accent">Download</span></span>
+            </a>
+            <div class="nav-links">
+                <a href="#features">Features</a>
+                <a href="#architecture">Architecture</a>
+                <a href="#quality">Quality</a>
+                <a class="github-link" href="https://github.com/ivanleedorillo-ops/HorizonDownload">View on GitHub ↗</a>
+            </div>
+        </nav>
+    </header>
+
+    <main id="main">
+        <section class="hero" id="top">
+            <div class="container hero-grid">
+                <div>
+                    <span class="eyebrow"><span class="eyebrow-dot"></span>Static project showcase</span>
+                    <h1>Media preparation, built for <span class="gradient-text">reliability.</span></h1>
+                    <p class="lead">HorizonDownload is a Laravel 12 architecture for secure URL analysis, queue-powered format preparation, FFmpeg compatibility processing, and capability-protected delivery.</p>
+                    <div class="actions">
+                        <a class="button button-primary" href="https://github.com/ivanleedorillo-ops/HorizonDownload">Explore the repository <span aria-hidden="true">→</span></a>
+                        <a class="button button-secondary" href="https://github.com/ivanleedorillo-ops/HorizonDownload#local-setup">Read setup guide</a>
+                    </div>
+                    <p class="hero-note">This GitHub Pages site is a project overview. The Laravel backend requires a separate server deployment.</p>
+                </div>
+
+                <div class="visual" aria-label="HorizonDownload project preview">
+                    <div class="visual-card">
+                        <img src="./public/assets/images/hero_visual.jpg" alt="Abstract media streams moving toward a download symbol">
+                        <div class="visual-status">
+                            <span class="status-label">Architecture verified</span>
+                            <span class="status-detail">Queue • FFmpeg • Secure tickets</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="container metrics" aria-label="Project verification summary">
+                <div class="metric"><strong>222</strong><span>PHPUnit tests</span></div>
+                <div class="metric"><strong>1,188</strong><span>Assertions</span></div>
+                <div class="metric"><strong>90</strong><span>Browser runs</span></div>
+                <div class="metric"><strong>0</strong><span>Test network calls</span></div>
+            </div>
+        </section>
+
+        <section id="features">
+            <div class="container">
+                <div class="section-heading">
+                    <span class="section-kicker">Core capabilities</span>
+                    <h2>More than a download button.</h2>
+                    <p>The application treats media delivery as a durable, security-sensitive workflow—from the first URL check to the final attachment response.</p>
+                </div>
+                <div class="cards">
+                    <article class="card">
+                        <span class="icon" aria-hidden="true">01</span>
+                        <h3>Secure analysis</h3>
+                        <p>Strict platform allowlists, redirect-aware SSRF defenses, TLS verification, and server-issued selections keep untrusted URLs and format input constrained.</p>
+                    </article>
+                    <article class="card">
+                        <span class="icon" aria-hidden="true">02</span>
+                        <h3>Durable preparation</h3>
+                        <p>Database state, supervised Laravel queues, atomic leases, heartbeats, cancellation, and timeout alignment keep long media work recoverable.</p>
+                    </article>
+                    <article class="card">
+                        <span class="icon" aria-hidden="true">03</span>
+                        <h3>Format compatibility</h3>
+                        <p>yt-dlp, FFmpeg, and FFprobe merge adaptive streams, extract audio, normalize codecs, and validate the completed artifact.</p>
+                    </article>
+                    <article class="card">
+                        <span class="icon" aria-hidden="true">04</span>
+                        <h3>Protected delivery</h3>
+                        <p>Short-lived ticket capabilities, path containment, MIME inspection, filename hygiene, byte ranges, and native browser handoff protect every file response.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <section id="architecture">
+            <div class="container architecture">
+                <div class="section-heading">
+                    <span class="section-kicker">Request lifecycle</span>
+                    <h2>A clear path from URL to file.</h2>
+                    <p>High-quality media often arrives as separate video and audio streams. HorizonDownload prepares them server-side before handing one validated file to the browser.</p>
+                </div>
+                <div class="flow">
+                    <div class="flow-step"><span class="flow-number">1</span><div><strong>Analyze</strong><span>Validate the URL and return exact server-approved formats.</span></div></div>
+                    <div class="flow-step"><span class="flow-number">2</span><div><strong>Queue</strong><span>Create a durable preparation record and dispatch supervised work.</span></div></div>
+                    <div class="flow-step"><span class="flow-number">3</span><div><strong>Prepare</strong><span>Download, merge, transcode, normalize, and verify the selected media.</span></div></div>
+                    <div class="flow-step"><span class="flow-number">4</span><div><strong>Deliver</strong><span>Issue a short-lived ticket for one explicit native browser download.</span></div></div>
+                </div>
+            </div>
+        </section>
+
+        <section id="quality">
+            <div class="container quality-panel">
+                <div class="section-heading">
+                    <span class="section-kicker">Tested behavior</span>
+                    <h2>Cross-platform contracts, deterministic verification.</h2>
+                    <p>Recorded fixtures exercise YouTube, TikTok, and Facebook without contacting external services during automated tests.</p>
+                    <div class="platforms" aria-label="Supported extraction contracts">
+                        <span class="platform">YouTube</span>
+                        <span class="platform">TikTok</span>
+                        <span class="platform">Facebook</span>
+                        <span class="platform">MP4 video</span>
+                        <span class="platform">MP3 audio</span>
+                        <span class="platform">Up to 4K source tiers</span>
+                    </div>
+                </div>
+                <div class="checks">
+                    <span class="check">Chromium and Mobile Chrome</span>
+                    <span class="check">Firefox</span>
+                    <span class="check">WebKit and Mobile Safari</span>
+                    <span class="check">Repeated formats without stale tickets</span>
+                    <span class="check">Capability-protected task status</span>
+                    <span class="check">Range and attachment responses</span>
+                </div>
+                <div class="notice"><strong>Responsible use:</strong> HorizonDownload is intended only for public media that the user has the right or explicit permission to save. It is not designed to bypass DRM, private-content controls, copyright restrictions, or platform terms.</div>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <div class="container footer-row">
+            <span>© 2026 HorizonDownload. Project showcase by Ivan Lee Dorillo.</span>
+            <a href="https://github.com/ivanleedorillo-ops/HorizonDownload">Source and documentation ↗</a>
+        </div>
+    </footer>
+</body>
+</html>
